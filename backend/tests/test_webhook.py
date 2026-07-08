@@ -22,7 +22,7 @@ def client():
 
 def test_sentry_webhook_full_integration_payload(client):
     payload = json.loads((DEMO_DATA_DIR / "sentry-webhook-sample.json").read_text())
-    resp = client.post("/webhooks/sentry", json=payload)
+    resp = client.post("/api/webhooks/sentry", json=payload)
     assert resp.status_code == 201
     data = resp.json()
 
@@ -44,7 +44,7 @@ def test_sentry_webhook_legacy_flat_shape(client):
         "url": "https://acme-demo.sentry.io/issues/42/",
         "project_name": "checkout-service",
     }
-    resp = client.post("/webhooks/sentry", json=payload)
+    resp = client.post("/api/webhooks/sentry", json=payload)
     assert resp.status_code == 201
     data = resp.json()
 
@@ -55,7 +55,7 @@ def test_sentry_webhook_legacy_flat_shape(client):
 
 
 def test_sentry_webhook_empty_payload_falls_back(client):
-    resp = client.post("/webhooks/sentry", json={})
+    resp = client.post("/api/webhooks/sentry", json={})
     assert resp.status_code == 201
     data = resp.json()
     # No fields present → default alert title, no crash.

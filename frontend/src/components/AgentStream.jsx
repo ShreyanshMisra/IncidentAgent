@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { API_BASE } from "../api";
+import { streamUrl } from "../api";
 
 const TOOL_LABELS = {
   get_service_metrics: "Pulling service metrics",
@@ -33,7 +33,7 @@ export function AgentStream({ incidentId, onDone, onError }) {
 
   useEffect(() => {
     const source = new EventSource(
-      `${API_BASE}/incidents/${incidentId}/analyze/stream`,
+      streamUrl(`/incidents/${incidentId}/analyze/stream`),
     );
 
     source.onmessage = (message) => {

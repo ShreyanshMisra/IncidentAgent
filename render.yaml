@@ -1,0 +1,28 @@
+# Render blueprint — one Docker web service that serves the API + built UI.
+# First deploy: create the service from this repo in the Render dashboard, then
+# set the secret env vars below (marked sync: false) under Environment.
+services:
+  - type: web
+    name: incident-agent
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /health
+    autoDeploy: true
+    # The SSE run registry is in-process — keep this a single instance. Render's
+    # free plan is single-instance already; do not enable scaling on paid plans.
+    numInstances: 1
+    envVars:
+      # Required — set the real value in the dashboard (never commit it).
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      # Recommended — gates the money-spending endpoints behind a passcode.
+      - key: DEMO_PASSCODE
+        sync: false
+      # Optional — only if you wire up a real Sentry webhook (enables HMAC check).
+      - key: SENTRY_CLIENT_SECRET
+        sync: false
+      - key: ANTHROPIC_MODEL
+        value: claude-sonnet-4-6
+      - key: ENVIRONMENT
+        value: production

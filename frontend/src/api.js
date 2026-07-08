@@ -1,12 +1,38 @@
+// In the bundled production build the frontend is served from the same origin
+// as the API, so relative URLs ("") are correct. In dev, Vite runs on :5173
+// and the API on :8000. An explicit VITE_API_BASE_URL always wins.
 export const API_BASE =
-  import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
-const BASE = API_BASE;
+  import.meta.env.VITE_API_BASE_URL ??
+  (import.meta.env.DEV ? "http://localhost:8000" : "");
+// All backend endpoints are namespaced under /api (so they never collide with
+// the SPA's client-side routes).
+const BASE = `${API_BASE}/api`;
+
+const PASSCODE_KEY = "incident-agent-passcode";
+
+export function getPasscode() {
+  return localStorage.getItem(PASSCODE_KEY) || "";
+}
+
+export function setPasscode(value) {
+  localStorage.setItem(PASSCODE_KEY, value);
+}
+
+/**
+ * Build a URL for an SSE endpoint. EventSource can't set headers, so the demo
+ * passcode (if any) rides as a query param instead.
+ */
+export function streamUrl(path) {
+  const pass = getPasscode();
+  const suffix = pass ? `?passcode=${encodeURIComponent(pass)}` : "";
+  return `${BASE}${path}${suffix}`;
+}
 
 async function request(path, options = {}) {
-  const res = await fetch(`${BASE}${path}`, {
-    headers: { "Content-Type": "application/json" },
-    ...options,
-  });
+  const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
+  const pass = getPasscode();
+  if (pass) headers["X-Demo-Passcode"] = pass;
+  const res = await fetch(`${BASE}${path}`, { ...options, headers });
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
     try {
@@ -32,6 +58,7 @@ export const api = {
   resolveIncident: (id) => request(`/incidents/${id}/resolve`, { method: "POST" }),
   getPostmortem: (id) => request(`/incidents/${id}/postmortem`),
   resetDemo: () => request("/demo/reset", { method: "POST" }),
+  demoAuth: () => request("/demo/auth", { method: "POST" }),
 };
 
 export function formatTime(iso) {

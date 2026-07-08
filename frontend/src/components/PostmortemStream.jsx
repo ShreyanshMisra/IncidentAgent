@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { API_BASE } from "../api";
+import { streamUrl } from "../api";
 import { Markdown } from "./Markdown";
 
 /**
@@ -15,7 +15,7 @@ export function PostmortemStream({ incidentId, onDone, onError }) {
 
   useEffect(() => {
     const source = new EventSource(
-      `${API_BASE}/incidents/${incidentId}/resolve/stream`,
+      streamUrl(`/incidents/${incidentId}/resolve/stream`),
     );
 
     source.onmessage = (message) => {

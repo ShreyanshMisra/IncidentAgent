@@ -1,16 +1,21 @@
 """Incident Agent — FastAPI application entrypoint."""
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
+import os
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import json
 from datetime import datetime, timezone
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import PlainTextResponse, StreamingResponse
+from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -48,7 +53,32 @@ app.add_middleware(
 )
 
 
-@app.get("/health")
+def require_passcode(
+    x_demo_passcode: str | None = Header(default=None),
+    passcode: str | None = Query(default=None),
+) -> None:
+    """Gate the money-spending / mutating endpoints behind a shared passcode.
+
+    Accepts the passcode via the X-Demo-Passcode header (fetch calls) or a
+    ?passcode= query param (EventSource can't set headers). When
+    settings.demo_passcode is empty the gate is disabled — the right default
+    for local development.
+    """
+    expected = settings.demo_passcode
+    if not expected:
+        return
+    provided = x_demo_passcode or passcode
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing demo passcode")
+
+
+# All API endpoints live under /api so their paths never collide with the SPA's
+# client-side routes (e.g. GET /api/incidents/{id} vs the browser route
+# /incidents/{id}). The static/SPA handlers below stay on the app at root.
+api = APIRouter()
+
+
+@api.get("/health")
 def health() -> dict:
     """Liveness probe used by the frontend and for smoke tests."""
     return {
@@ -57,12 +87,14 @@ def health() -> dict:
         "environment": settings.environment,
         "model": settings.anthropic_model,
         "anthropic_configured": bool(settings.anthropic_api_key),
+        "passcode_required": bool(settings.demo_passcode),
     }
 
 
-@app.get("/")
-def root() -> dict:
-    return {"message": f"{settings.app_name} backend. See /health and /docs."}
+@api.post("/demo/auth", dependencies=[Depends(require_passcode)])
+def demo_auth() -> dict:
+    """Validate a passcode (used by the frontend gate). 401 if it doesn't match."""
+    return {"ok": True}
 
 
 class IncidentCreate(BaseModel):
@@ -92,13 +124,13 @@ def _unique_external_id(db: Session, base: str) -> str:
     return f"{base}-{n}"
 
 
-@app.get("/templates")
+@api.get("/templates")
 def list_templates() -> list[dict]:
     """The pre-built demo incidents that can be triggered from the UI."""
     return _load_templates()
 
 
-@app.post("/incidents", status_code=201)
+@api.post("/incidents", status_code=201, dependencies=[Depends(require_passcode)])
 def create_incident(body: IncidentCreate, db: Session = Depends(get_db)) -> dict:
     """Fire a new simulated incident (from a template, or custom fields)."""
     if body.template:
@@ -142,7 +174,7 @@ def create_incident(body: IncidentCreate, db: Session = Depends(get_db)) -> dict
     return incident.to_dict()
 
 
-@app.post("/demo/reset")
+@api.post("/demo/reset", dependencies=[Depends(require_passcode)])
 def reset_demo(db: Session = Depends(get_db)) -> dict:
     """Wipe all incidents and re-seed the pristine fixtures.
 
@@ -155,13 +187,13 @@ def reset_demo(db: Session = Depends(get_db)) -> dict:
     return {"deleted": deleted, "seeded": added}
 
 
-@app.get("/incidents")
+@api.get("/incidents")
 def list_incidents(db: Session = Depends(get_db)) -> list[dict]:
     rows = db.query(Incident).order_by(Incident.detected_at.desc()).all()
     return [row.to_dict() for row in rows]
 
 
-@app.get("/incidents/{incident_id}")
+@api.get("/incidents/{incident_id}")
 def get_incident(incident_id: int, db: Session = Depends(get_db)) -> dict:
     incident = db.get(Incident, incident_id)
     if incident is None:
@@ -169,7 +201,7 @@ def get_incident(incident_id: int, db: Session = Depends(get_db)) -> dict:
     return incident.to_dict()
 
 
-@app.post("/incidents/{incident_id}/analyze")
+@api.post("/incidents/{incident_id}/analyze", dependencies=[Depends(require_passcode)])
 async def analyze(incident_id: int, db: Session = Depends(get_db)) -> dict:
     """Run the agent's tool-use loop and return the structured diagnosis."""
     if not settings.anthropic_api_key:
@@ -187,7 +219,10 @@ async def analyze(incident_id: int, db: Session = Depends(get_db)) -> dict:
     return {"incident_id": incident_id, "status": "diagnosed", "diagnosis": diagnosis}
 
 
-@app.get("/incidents/{incident_id}/analyze/stream")
+@api.get(
+    "/incidents/{incident_id}/analyze/stream",
+    dependencies=[Depends(require_passcode)],
+)
 def analyze_stream(incident_id: int, db: Session = Depends(get_db)):
     """SSE stream of the agent's real tool-call events while it analyzes.
 
@@ -224,14 +259,33 @@ def analyze_stream(incident_id: int, db: Session = Depends(get_db)):
     )
 
 
-@app.post("/webhooks/sentry", status_code=201)
-def sentry_webhook(payload: dict, db: Session = Depends(get_db)) -> dict:
+@api.post("/webhooks/sentry", status_code=201)
+async def sentry_webhook(request: Request, db: Session = Depends(get_db)) -> dict:
     """Turn a Sentry issue-alert webhook into an incident.
 
     Parses both the legacy service-hook shape and the newer
     {"action": ..., "data": {"event"|"issue": ...}} integration shape,
     defensively — Sentry payloads vary by integration type.
+
+    When SENTRY_CLIENT_SECRET is configured, the request must carry a valid
+    HMAC-SHA256 signature (sentry-hook-signature) over the raw body.
     """
+    raw = await request.body()
+    if settings.sentry_client_secret:
+        signature = request.headers.get("sentry-hook-signature", "")
+        expected = hmac.new(
+            settings.sentry_client_secret.encode(), raw, hashlib.sha256
+        ).hexdigest()
+        if not (signature and hmac.compare_digest(signature, expected)):
+            raise HTTPException(status_code=401, detail="Invalid Sentry signature")
+
+    try:
+        payload = json.loads(raw or b"{}")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object")
+
     data = payload.get("data") or {}
     event = payload.get("event") or data.get("event") or {}
     issue = data.get("issue") or {}
@@ -286,7 +340,7 @@ def sentry_webhook(payload: dict, db: Session = Depends(get_db)) -> dict:
     return incident.to_dict()
 
 
-@app.post("/incidents/{incident_id}/resolve")
+@api.post("/incidents/{incident_id}/resolve", dependencies=[Depends(require_passcode)])
 async def resolve(incident_id: int, db: Session = Depends(get_db)) -> dict:
     """Auto-draft the postmortem, then mark the incident resolved.
 
@@ -317,7 +371,10 @@ async def resolve(incident_id: int, db: Session = Depends(get_db)) -> dict:
     return incident.to_dict()
 
 
-@app.get("/incidents/{incident_id}/resolve/stream")
+@api.get(
+    "/incidents/{incident_id}/resolve/stream",
+    dependencies=[Depends(require_passcode)],
+)
 def resolve_stream(incident_id: int, db: Session = Depends(get_db)):
     """SSE stream of the postmortem draft as the agent writes it.
 
@@ -359,7 +416,7 @@ def resolve_stream(incident_id: int, db: Session = Depends(get_db)):
     )
 
 
-@app.get("/incidents/{incident_id}/postmortem", response_class=PlainTextResponse)
+@api.get("/incidents/{incident_id}/postmortem", response_class=PlainTextResponse)
 def get_postmortem(incident_id: int, db: Session = Depends(get_db)) -> str:
     """Return the raw postmortem markdown."""
     incident = db.get(Incident, incident_id)
@@ -371,3 +428,39 @@ def get_postmortem(incident_id: int, db: Session = Depends(get_db)) -> str:
             detail="No postmortem yet — resolve the incident first",
         )
     return incident.postmortem_markdown
+
+
+app.include_router(api, prefix="/api")
+
+
+# --- Static frontend (production single-container deploy) -------------------
+# When the built frontend is present (the Docker build copies it in), serve it
+# from the same origin as the API — one URL, no CORS. In local dev the folder
+# is absent and the Vite dev server serves the UI instead, so the API keeps a
+# small JSON root for its own health/docs discovery.
+_STATIC_DIR = Path(
+    os.environ.get("FRONTEND_DIST_DIR")
+    or (Path(__file__).resolve().parents[1] / "static")
+)
+
+if _STATIC_DIR.is_dir():
+    app.mount(
+        "/assets", StaticFiles(directory=_STATIC_DIR / "assets"), name="assets"
+    )
+
+    @app.get("/{full_path:path}", include_in_schema=False)
+    def spa(full_path: str):
+        """Serve built assets by path, and index.html for SPA client routes.
+
+        Registered last, so it only catches paths no API route claimed.
+        """
+        candidate = _STATIC_DIR / full_path
+        if full_path and candidate.is_file():
+            return FileResponse(candidate)
+        return FileResponse(_STATIC_DIR / "index.html")
+
+else:
+
+    @app.get("/", include_in_schema=False)
+    def root() -> dict:
+        return {"message": f"{settings.app_name} backend. See /api/health and /docs."}

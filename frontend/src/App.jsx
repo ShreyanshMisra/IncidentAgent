@@ -2,10 +2,12 @@ import { NavLink, Route, Routes } from "react-router-dom";
 import IncidentList from "./pages/IncidentList";
 import NewIncident from "./pages/NewIncident";
 import IncidentDetail from "./pages/IncidentDetail";
+import { AuthGate } from "./components/AuthGate";
 import "./App.css";
 
 export default function App() {
   return (
+    <AuthGate>
     <div className="shell">
       <header className="topbar">
         <NavLink to="/" className="brand">
@@ -54,5 +56,6 @@ export default function App() {
         </a>
       </footer>
     </div>
+    </AuthGate>
   );
 }

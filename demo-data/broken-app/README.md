@@ -45,8 +45,10 @@ curl -s -X POST localhost:5001/checkout \
 4. Point Sentry at the incident agent:
    - Expose the backend publicly (e.g. `ngrok http 8000`).
    - In Sentry: **Settings → Integrations → Webhooks**, set the URL to
-     `https://<your-ngrok-host>/webhooks/sentry`, then add an alert rule
-     ("A new issue is created" → notify via Webhooks).
+     `https://<your-ngrok-host>/api/webhooks/sentry`, then add an alert rule
+     ("A new issue is created" → notify via Webhooks). If the backend has
+     `SENTRY_CLIENT_SECRET` set, the request must carry a valid
+     `sentry-hook-signature` — Sentry adds this automatically.
 5. Trigger the bug again → Sentry fires the webhook → the agent backend
    creates an incident (service `broken-checkout`, repo
    `acme/broken-checkout`) with the error title and stack frames as signals.
@@ -56,7 +58,7 @@ curl -s -X POST localhost:5001/checkout \
 ## No Sentry account? Simulate the webhook
 
 ```bash
-curl -s -X POST localhost:8000/webhooks/sentry \
+curl -s -X POST localhost:8000/api/webhooks/sentry \
   -H 'Content-Type: application/json' \
   -d @../sentry-webhook-sample.json
 ```

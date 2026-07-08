@@ -18,6 +18,9 @@ node_modules/
 dist/
 .vite/
 
+# Built frontend copied into the backend image (created during Docker build)
+backend/static/
+
 # OS
 .DS_Store
 .idea/

@@ -1,0 +1,20 @@
+# Build artifacts and local state — never copy these into the image.
+**/.venv
+**/venv
+**/node_modules
+**/dist
+**/__pycache__
+**/*.py[cod]
+**/*.egg-info
+*.db
+*.sqlite3
+backend/static
+
+# Local secrets and tooling
+.env
+.git
+.github
+.claude
+**/.DS_Store
+**/.pytest_cache
+**/.mypy_cache

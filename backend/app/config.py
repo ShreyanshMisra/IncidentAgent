@@ -27,6 +27,15 @@ class Settings(BaseSettings):
     # If set, advisory posts are also delivered to this incoming webhook.
     slack_webhook_url: str = ""
 
+    # --- Demo access control (optional) ---
+    # If set, the money-spending / mutating endpoints require this passcode
+    # (via X-Demo-Passcode header or ?passcode= query param). Empty = open,
+    # which is the right default for local development.
+    demo_passcode: str = ""
+    # If set, incoming Sentry webhooks must carry a valid HMAC signature
+    # (sentry-hook-signature header) computed with this client secret.
+    sentry_client_secret: str = ""
+
     # --- Storage ---
     # SQLite keeps the demo self-contained (no Postgres needed).
     database_url: str = "sqlite:///./incident_agent.db"

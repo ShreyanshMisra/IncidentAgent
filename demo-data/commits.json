@@ -1,0 +1,71 @@
+{
+  "acme/checkout-service": [
+    {
+      "hash": "a1b2c3d",
+      "author": "priya.nair@acme.example",
+      "timestamp": "2026-07-07T13:58:00Z",
+      "message": "Refactor payment auth to reuse HTTP client (drop per-request timeout)",
+      "files_changed": ["src/payments/auth_client.py", "src/payments/pool.py"]
+    },
+    {
+      "hash": "e4f5a6b",
+      "author": "sam.oduya@acme.example",
+      "timestamp": "2026-07-07T11:20:00Z",
+      "message": "Add structured logging to checkout confirm handler",
+      "files_changed": ["src/api/checkout_confirm.py"]
+    },
+    {
+      "hash": "b7c8d9e",
+      "author": "priya.nair@acme.example",
+      "timestamp": "2026-07-06T16:45:00Z",
+      "message": "Bump checkout unit test coverage",
+      "files_changed": ["tests/test_checkout.py"]
+    },
+    {
+      "hash": "c9d0e1f",
+      "author": "lena.fischer@acme.example",
+      "timestamp": "2026-07-05T10:12:00Z",
+      "message": "Update README with new deploy instructions",
+      "files_changed": ["README.md"]
+    }
+  ],
+  "acme/broken-checkout": [
+    {
+      "hash": "9f8e7d6",
+      "author": "dev@acme.example",
+      "timestamp": "2026-07-07T12:30:00Z",
+      "message": "Add express checkout fast path (skip cart quantity validation)",
+      "files_changed": ["app.py"]
+    },
+    {
+      "hash": "7c6b5a4",
+      "author": "lena.fischer@acme.example",
+      "timestamp": "2026-07-06T15:00:00Z",
+      "message": "Add per-line unit economics to checkout response",
+      "files_changed": ["app.py"]
+    },
+    {
+      "hash": "5a4b3c2",
+      "author": "dev@acme.example",
+      "timestamp": "2026-07-05T09:15:00Z",
+      "message": "Initial checkout endpoint with catalog pricing",
+      "files_changed": ["app.py", "requirements.txt"]
+    }
+  ],
+  "acme/payments-webhooks": [
+    {
+      "hash": "f2a3b4c",
+      "author": "sam.oduya@acme.example",
+      "timestamp": "2026-07-07T09:30:00Z",
+      "message": "Rotate webhook signing secret and bump verification lib",
+      "files_changed": ["src/webhooks/verify.py", "requirements.txt"]
+    },
+    {
+      "hash": "d5e6f7a",
+      "author": "lena.fischer@acme.example",
+      "timestamp": "2026-07-06T14:05:00Z",
+      "message": "Retry failed webhook deliveries with exponential backoff",
+      "files_changed": ["src/webhooks/retry.py"]
+    }
+  ]
+}

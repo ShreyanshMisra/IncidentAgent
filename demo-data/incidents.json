@@ -1,0 +1,28 @@
+[
+  {
+    "external_id": "INC-2026-0714",
+    "detected_at": "2026-07-07T14:05:00Z",
+    "service": "checkout-service",
+    "repo": "acme/checkout-service",
+    "alert": "Elevated 5xx rate on /api/checkout (12.4% over 5 min, baseline 0.4%)",
+    "severity": "SEV1",
+    "signals": [
+      "payments-gateway timeout logs increasing",
+      "p95 latency 380ms -> 4200ms",
+      "QueuePool limit of size 10 overflow 20 reached"
+    ]
+  },
+  {
+    "external_id": "INC-2026-0715",
+    "detected_at": "2026-07-07T10:40:00Z",
+    "service": "payments-webhooks",
+    "repo": "acme/payments-webhooks",
+    "alert": "Webhook delivery failure rate 34% over 10 min (signature verification errors)",
+    "severity": "SEV2",
+    "signals": [
+      "InvalidSignature exceptions spiking in webhook consumer",
+      "partner retry queue depth growing",
+      "no infrastructure changes in the window"
+    ]
+  }
+]

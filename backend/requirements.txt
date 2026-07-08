@@ -1,0 +1,10 @@
+# Mirror of the dependencies declared in pyproject.toml, for pip/venv users.
+fastapi>=0.110
+uvicorn[standard]>=0.29
+anthropic>=0.40
+pydantic>=2.6
+pydantic-settings>=2.2
+python-dotenv>=1.0
+sqlalchemy>=2.0
+# SQLite is used for the local demo; psycopg2-binary is here for Postgres parity.
+psycopg2-binary>=2.9

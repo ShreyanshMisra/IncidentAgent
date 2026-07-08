@@ -1,0 +1,35 @@
+{
+  "action": "triggered",
+  "project_name": "broken-checkout",
+  "message": "ZeroDivisionError: division by zero",
+  "culprit": "/checkout in checkout",
+  "url": "https://acme-demo.sentry.io/issues/1234567890/",
+  "event": {
+    "title": "ZeroDivisionError: division by zero",
+    "culprit": "/checkout in checkout",
+    "web_url": "https://acme-demo.sentry.io/issues/1234567890/events/abc/",
+    "exception": {
+      "values": [
+        {
+          "type": "ZeroDivisionError",
+          "value": "division by zero",
+          "stacktrace": {
+            "frames": [
+              {
+                "filename": "flask/app.py",
+                "function": "full_dispatch_request",
+                "lineno": 917
+              },
+              {
+                "filename": "app.py",
+                "function": "checkout",
+                "lineno": 58,
+                "context_line": "        effective_unit = line_total / qty"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

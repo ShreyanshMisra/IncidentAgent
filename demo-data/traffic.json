@@ -1,0 +1,26 @@
+{
+  "checkout-service": {
+    "requests_per_minute": 1810,
+    "unique_users_per_minute": 400,
+    "conversion_rate": 0.055,
+    "average_order_value_usd": 86.5
+  },
+  "payments-webhooks": {
+    "requests_per_minute": 950,
+    "unique_users_per_minute": 0,
+    "conversion_rate": 0.0,
+    "average_order_value_usd": 86.5
+  },
+  "broken-checkout": {
+    "requests_per_minute": 240,
+    "unique_users_per_minute": 60,
+    "conversion_rate": 0.04,
+    "average_order_value_usd": 42.0
+  },
+  "search-service": {
+    "requests_per_minute": 5200,
+    "unique_users_per_minute": 1900,
+    "conversion_rate": 0.012,
+    "average_order_value_usd": 64.0
+  }
+}

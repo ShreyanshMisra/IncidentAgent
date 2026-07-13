@@ -75,7 +75,7 @@ def get_recent_commits(
         "commits": [],
         "note": (
             f"No commits in the last {window_minutes} minutes. Most recent "
-            f"commit to {repo} was {latest['hash']} at {latest['timestamp']} — "
+            f"commit to {repo} was {latest['hash']} at {latest['timestamp']}; "
             "widen the window to include it if deploy lag is plausible."
         ),
     }
@@ -138,7 +138,7 @@ def _github_recent_commits(
                 )
             if resp.status_code == 403 and "rate limit" in resp.text.lower():
                 raise ValueError(
-                    "GitHub API rate limit hit — set GITHUB_TOKEN to raise the limit."
+                    "GitHub API rate limit hit; set GITHUB_TOKEN to raise the limit."
                 )
             resp.raise_for_status()
             items = resp.json()
@@ -189,7 +189,7 @@ def _github_empty_note(
         "commits": [],
         "note": (
             f"No commits in the last {window_minutes} minutes. Most recent "
-            f"commit to {repo} was {latest['hash']} at {latest['timestamp']} — "
+            f"commit to {repo} was {latest['hash']} at {latest['timestamp']}; "
             "widen the window to include it if deploy lag is plausible."
         ),
     }

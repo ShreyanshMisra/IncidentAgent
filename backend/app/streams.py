@@ -117,6 +117,17 @@ def get_or_start_run(incident_id: int) -> StreamRun:
     )
 
 
+def is_analysis_running(incident_id: int) -> bool:
+    """True if an analysis run for this incident is in flight (read-only).
+
+    Unlike get_or_start_run, this never starts a run — it's a passive probe so
+    the UI can tell whether to reattach to a live stream after navigating away.
+    """
+    with _analysis_lock:
+        run = _analysis_registry.get(incident_id)
+        return run is not None and not run.done
+
+
 # --- Postmortem runs -------------------------------------------------------
 
 _postmortem_registry: dict[int, StreamRun] = {}
@@ -136,3 +147,10 @@ def get_or_start_postmortem_run(incident_id: int) -> StreamRun:
     return _get_or_start(
         _postmortem_registry, _postmortem_lock, incident_id, _postmortem_worker
     )
+
+
+def is_postmortem_running(incident_id: int) -> bool:
+    """True if a postmortem run for this incident is in flight (read-only)."""
+    with _postmortem_lock:
+        run = _postmortem_registry.get(incident_id)
+        return run is not None and not run.done

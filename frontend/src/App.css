@@ -909,7 +909,6 @@ h1 {
   line-height: 1.55;
   border-left: 2px solid var(--border);
   padding-left: 12px;
-  white-space: pre-wrap;
 }
 
 .feed-tool {
@@ -1202,6 +1201,49 @@ h1 {
   margin: 10px 0;
   padding: 2px 16px;
   color: var(--muted);
+}
+
+/* Inline Markdown (no block wrapper): only emphasis/code/links. */
+.markdown-inline code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  padding: 1.5px 6px;
+}
+
+/* Agent narration and diagnosis text reuse the .markdown styles but live in
+   compact cards, so tighten the block spacing/headings the postmortem sizing
+   assumes. The compound selectors win over the base .markdown font/color. */
+.feed-text.markdown {
+  font-size: 13.5px;
+  color: var(--muted);
+}
+.feed-text p {
+  margin: 0;
+}
+.feed-text p + p {
+  margin-top: 6px;
+}
+.feed-text h1,
+.feed-text h2,
+.feed-text h3 {
+  font-size: 13.5px;
+  font-weight: 650;
+  text-transform: none;
+  letter-spacing: 0;
+  border: none;
+  padding: 0;
+  margin: 6px 0 2px;
+  color: inherit;
+}
+
+.diagnosis-item .markdown p:first-child {
+  margin-top: 0;
+}
+.diagnosis-item .markdown p:last-child {
+  margin-bottom: 0;
 }
 
 /* ============ animations ============ */

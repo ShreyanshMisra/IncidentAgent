@@ -116,7 +116,7 @@ export default function IncidentList() {
                     {incident.alert}
                   </span>
                   <span>
-                    <StatusBadge status={incident.status} />
+                    <StatusBadge status={liveStatus(incident)} />
                   </span>
                   <span className="incident-time" title={formatTime(incident.detected_at)}>
                     {formatTime(incident.detected_at)}
@@ -130,6 +130,16 @@ export default function IncidentList() {
       )}
     </div>
   );
+}
+
+// Overlay the live-run flags (from the SSE registry) onto the stored status so
+// a run started in the detail view shows as "Analyzing"/"Resolving" here too,
+// even while the user is browsing the list. Display-only — the DB status is
+// still "open"/"diagnosed" until the agent finishes.
+function liveStatus(incident) {
+  if (incident.analysis_running) return "analyzing";
+  if (incident.postmortem_running) return "resolving";
+  return incident.status;
 }
 
 function ListSkeleton() {

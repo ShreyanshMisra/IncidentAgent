@@ -67,7 +67,7 @@ export function PostmortemStream({ incidentId, onDone, onError }) {
     <section className="card postmortem">
       <h2 className="card-title">
         <span className="pulse-ring" />
-        Agent is drafting the postmortem — live
+        Agent is drafting the postmortem · live
       </h2>
       <div ref={bodyRef} className="postmortem-stream-body">
         {markdown ? (

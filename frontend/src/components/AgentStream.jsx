@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { streamUrl } from "../api";
+import { Markdown } from "./Markdown";
 
 const TOOL_LABELS = {
   get_service_metrics: "Pulling service metrics",
@@ -131,7 +132,7 @@ export function AgentStream({ incidentId, onDone, onError }) {
     <div className="agent-working">
       <div className="agent-working-title">
         <span className="pulse-ring" />
-        Agent is investigating — live
+        Agent is investigating · live
       </div>
       <div className="agent-feed" ref={feedRef}>
         {entries.length === 0 && (
@@ -145,11 +146,7 @@ export function AgentStream({ incidentId, onDone, onError }) {
               </div>
             );
           if (entry.kind === "text")
-            return (
-              <div key={i} className="feed-text">
-                {entry.text}
-              </div>
-            );
+            return <Markdown key={i} source={entry.text} className="feed-text" />;
           return (
             <div key={i} className={`feed-tool feed-tool-${entry.state}`}>
               <span className="agent-step-icon">
@@ -164,7 +161,7 @@ export function AgentStream({ incidentId, onDone, onError }) {
               <div className="feed-tool-body">
                 <div className="feed-tool-label">
                   {entry.label}
-                  {entry.detail && <span className="feed-tool-detail"> — {entry.detail}</span>}
+                  {entry.detail && <span className="feed-tool-detail"> · {entry.detail}</span>}
                 </div>
                 {entry.summary && <div className="feed-tool-summary">{entry.summary}</div>}
               </div>

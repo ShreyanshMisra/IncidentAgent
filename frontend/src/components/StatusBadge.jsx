@@ -1,6 +1,7 @@
 const STATUS_META = {
   open: { label: "Received", className: "status-open" },
   analyzing: { label: "Analyzing", className: "status-analyzing" },
+  resolving: { label: "Resolving", className: "status-analyzing" },
   diagnosed: { label: "Diagnosed", className: "status-diagnosed" },
   resolved: { label: "Resolved", className: "status-resolved" },
 };

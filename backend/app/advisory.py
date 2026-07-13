@@ -27,7 +27,7 @@ def format_advisory_post(diagnosis: dict, incident: Incident) -> str:
     steps = "\n".join(f"• {step}" for step in diagnosis.get("suggested_next_steps", []))
 
     return (
-        f"{emoji} *{incident.severity} — {incident.external_id}: {incident.service}*\n"
+        f"{emoji} *{incident.severity} · {incident.external_id}: {incident.service}*\n"
         f"\n"
         f"*Alert:* {incident.alert}\n"
         f"*Detected:* {incident.detected_at.isoformat()}Z\n"

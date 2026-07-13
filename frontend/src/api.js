@@ -62,7 +62,7 @@ export const api = {
 };
 
 export function formatTime(iso) {
-  if (!iso) return "—";
+  if (!iso) return "–";
   const d = new Date(iso);
   return d.toLocaleString(undefined, {
     month: "short",

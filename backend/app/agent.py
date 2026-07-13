@@ -238,7 +238,7 @@ def _summarize_tool_result(name: str, content: str, is_error: bool) -> str:
                 f"symptoms began {onset['timestamp']} "
                 f"(error rate {onset['error_rate_pct']}%)"
             )
-        return "metrics retrieved — no clear spike in the window"
+        return "metrics retrieved: no clear spike in the window"
     if name == "get_recent_commits":
         if isinstance(result, dict):  # empty-window note
             return result.get("note", "no commits in the window")
@@ -246,7 +246,7 @@ def _summarize_tool_result(name: str, content: str, is_error: bool) -> str:
             return "no commits in the window"
         top = result[0]
         return (
-            f"{len(result)} commit(s) in window — most recent "
+            f"{len(result)} commit(s) in window; most recent "
             f"{top['hash']}: “{top['message'][:70]}”"
         )
     if name == "search_runbooks":
@@ -456,7 +456,7 @@ def generate_postmortem(incident_id: int, db: Session, on_event=None) -> str:
     if incident is None:
         raise LookupError(f"Incident {incident_id} not found")
     if incident.diagnosis is None:
-        raise ValueError("Incident has no diagnosis yet — analyze it first")
+        raise ValueError("Incident has no diagnosis yet; analyze it first")
 
     # Choose the resolution time up front so it can appear in the postmortem
     # timeline, but don't persist it until the draft is in hand.

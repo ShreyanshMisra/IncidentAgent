@@ -159,7 +159,7 @@ export default function NewIncident() {
         </label>
         <div className="form-note">
           Note: the demo fixtures only contain commit/traffic data for the sample
-          services — the agent reasons best when the repo matches a known fixture.
+          services. The agent reasons best when the repo matches a known fixture.
         </div>
         <button className="btn btn-primary" disabled={firing !== null} type="submit">
           {firing === "custom" ? "Firing…" : "Trigger custom incident"}

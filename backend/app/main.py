@@ -29,7 +29,12 @@ from .config import settings
 from .db import SessionLocal, get_db, init_db
 from .models import Incident
 from .seed import seed_incidents
-from .streams import get_or_start_postmortem_run, get_or_start_run
+from .streams import (
+    get_or_start_postmortem_run,
+    get_or_start_run,
+    is_analysis_running,
+    is_postmortem_running,
+)
 from .tools import DEMO_DATA_DIR
 
 logging.basicConfig(level=logging.INFO)
@@ -192,10 +197,23 @@ def reset_demo(db: Session = Depends(get_db)) -> dict:
     return {"deleted": deleted, "seeded": added}
 
 
+def _with_run_flags(payload: dict, incident_id: int) -> dict:
+    """Annotate an incident dict with live-run flags from the SSE registry.
+
+    These come from the in-memory run registry, not the DB — a run in flight
+    isn't reflected in incident.status (which only flips to 'diagnosed' when the
+    agent finishes). They let the UI reattach to a live stream after the user
+    navigates away and back.
+    """
+    payload["analysis_running"] = is_analysis_running(incident_id)
+    payload["postmortem_running"] = is_postmortem_running(incident_id)
+    return payload
+
+
 @api.get("/incidents")
 def list_incidents(db: Session = Depends(get_db)) -> list[dict]:
     rows = db.query(Incident).order_by(Incident.detected_at.desc()).all()
-    return [row.to_dict() for row in rows]
+    return [_with_run_flags(row.to_dict(), row.id) for row in rows]
 
 
 @api.get("/incidents/{incident_id}")
@@ -203,7 +221,7 @@ def get_incident(incident_id: int, db: Session = Depends(get_db)) -> dict:
     incident = db.get(Incident, incident_id)
     if incident is None:
         raise HTTPException(status_code=404, detail="Incident not found")
-    return incident.to_dict()
+    return _with_run_flags(incident.to_dict(), incident.id)
 
 
 @api.post("/incidents/{incident_id}/analyze", dependencies=[Depends(require_passcode)])
@@ -429,7 +447,7 @@ async def resolve(incident_id: int, db: Session = Depends(get_db)) -> dict:
     if incident.diagnosis is None:
         raise HTTPException(
             status_code=409,
-            detail="Incident has no diagnosis yet — POST /analyze first",
+            detail="Incident has no diagnosis yet; POST /analyze first",
         )
     if not settings.anthropic_api_key:
         raise HTTPException(
@@ -464,7 +482,7 @@ def resolve_stream(incident_id: int, db: Session = Depends(get_db)):
     if incident.diagnosis is None:
         raise HTTPException(
             status_code=409,
-            detail="Incident has no diagnosis yet — analyze it first",
+            detail="Incident has no diagnosis yet; analyze it first",
         )
     if not settings.anthropic_api_key:
         raise HTTPException(
@@ -501,7 +519,7 @@ def get_postmortem(incident_id: int, db: Session = Depends(get_db)) -> str:
     if incident.postmortem_markdown is None:
         raise HTTPException(
             status_code=404,
-            detail="No postmortem yet — resolve the incident first",
+            detail="No postmortem yet; resolve the incident first",
         )
     return incident.postmortem_markdown
 

@@ -5,7 +5,7 @@ import { StatusBadge, SeverityBadge } from "../components/StatusBadge";
 import { SlackCard } from "../components/SlackCard";
 import { AgentStream } from "../components/AgentStream";
 import { PostmortemStream } from "../components/PostmortemStream";
-import { Markdown } from "../components/Markdown";
+import { Markdown, MarkdownInline } from "../components/Markdown";
 import { Skeleton } from "../components/Skeleton";
 
 const CONFIDENCE_LEVEL = { low: 1, medium: 2, high: 3 };
@@ -23,6 +23,16 @@ export default function IncidentDetail() {
     if (data.has_postmortem) {
       setPostmortem(await api.getPostmortem(id));
     }
+    // Reattach to a run still in flight from a previous visit: mounting the
+    // stream component reconnects to the SSE endpoint, which replays the run's
+    // buffered events and then follows it live to completion. Don't clobber a
+    // run this component already started (working already set).
+    setWorking((current) => {
+      if (current) return current;
+      if (data.analysis_running) return "analyze";
+      if (data.postmortem_running) return "resolve";
+      return null;
+    });
     return data;
   }, [id]);
 
@@ -136,7 +146,7 @@ export default function IncidentDetail() {
             <h2 className="card-title">Run the agent</h2>
             <p className="cta-sub">
               The agent will pull recent commits, search runbooks, estimate impact,
-              and draft an advisory — then report back with a structured diagnosis.
+              and draft an advisory, then report back with a structured diagnosis.
             </p>
           </div>
           <button className="btn btn-primary btn-lg" onClick={analyze}>
@@ -171,17 +181,19 @@ export default function IncidentDetail() {
               </div>
               <div className="diagnosis-item diagnosis-wide">
                 <div className="diagnosis-label">Reasoning</div>
-                <p className="diagnosis-reasoning">{diagnosis.reasoning}</p>
+                <Markdown source={diagnosis.reasoning} className="diagnosis-reasoning" />
               </div>
               <div className="diagnosis-item diagnosis-wide">
                 <div className="diagnosis-label">Estimated impact</div>
-                <p>{diagnosis.impact_summary}</p>
+                <Markdown source={diagnosis.impact_summary} />
               </div>
               <div className="diagnosis-item diagnosis-wide">
                 <div className="diagnosis-label">Suggested next steps</div>
                 <ol className="next-steps">
                   {diagnosis.suggested_next_steps?.map((step) => (
-                    <li key={step}>{step}</li>
+                    <li key={step}>
+                      <MarkdownInline source={step} />
+                    </li>
                   ))}
                 </ol>
               </div>

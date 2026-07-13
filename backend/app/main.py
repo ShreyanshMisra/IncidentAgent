@@ -14,7 +14,12 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    PlainTextResponse,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
@@ -338,6 +343,77 @@ async def sentry_webhook(request: Request, db: Session = Depends(get_db)) -> dic
     db.commit()
     db.refresh(incident)
     return incident.to_dict()
+
+
+@api.post("/webhooks/github")
+async def github_webhook(request: Request, db: Session = Depends(get_db)):
+    """Turn a GitHub push (to the default branch) into a live incident.
+
+    This is the "my deploy broke prod" trigger: a real `git push` fires this
+    webhook, we open an incident attributed to the pushed repo, and the agent's
+    get_recent_commits then reads that repo live from the GitHub API and names
+    the offending commit. We deliberately do NOT put the commit hash/message in
+    the incident signals — the agent has to find it.
+
+    GitHub sends a `ping` event when the webhook is added; other event types are
+    ignored. When GITHUB_WEBHOOK_SECRET is set, the X-Hub-Signature-256 HMAC is
+    required.
+    """
+    raw = await request.body()
+    if settings.github_webhook_secret:
+        signature = request.headers.get("x-hub-signature-256", "")
+        expected = "sha256=" + hmac.new(
+            settings.github_webhook_secret.encode(), raw, hashlib.sha256
+        ).hexdigest()
+        if not (signature and hmac.compare_digest(signature, expected)):
+            raise HTTPException(status_code=401, detail="Invalid GitHub signature")
+
+    event = request.headers.get("x-github-event", "")
+    if event == "ping":
+        return JSONResponse({"ok": True, "pong": True})
+    if event != "push":
+        return JSONResponse({"ignored": event or "unknown-event"})
+
+    try:
+        payload = json.loads(raw or b"{}")
+    except json.JSONDecodeError as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON body") from exc
+    if not isinstance(payload, dict):
+        raise HTTPException(status_code=400, detail="Expected a JSON object")
+
+    repository = payload.get("repository") or {}
+    full_name = repository.get("full_name") or "unknown/repo"
+    default_branch = repository.get("default_branch") or "main"
+    ref = payload.get("ref") or ""
+
+    # Only default-branch pushes look like production deploys.
+    if payload.get("deleted"):
+        return JSONResponse({"ignored": "branch deletion"})
+    if ref != f"refs/heads/{default_branch}":
+        return JSONResponse({"ignored": f"push to {ref} (not the default branch)"})
+
+    now = datetime.now(timezone.utc)
+    signals = [
+        "error_rate_pct climbing above baseline on the checkout path",
+        "p95 latency elevated for /checkout",
+        f"deploy-tripwire: armed by a push to {full_name} ({ref})",
+    ]
+    incident = Incident(
+        external_id=_unique_external_id(db, f"GH-{now:%Y%m%d-%H%M%S}"),
+        service=settings.github_service,
+        repo=full_name,
+        alert=(
+            "HTTP 5xx error rate above threshold on "
+            f"{settings.github_service} (post-deploy tripwire)"
+        ),
+        severity="SEV2",
+        detected_at=now.replace(tzinfo=None),
+        signals_json=json.dumps(signals),
+    )
+    db.add(incident)
+    db.commit()
+    db.refresh(incident)
+    return JSONResponse(incident.to_dict(), status_code=201)
 
 
 @api.post("/incidents/{incident_id}/resolve", dependencies=[Depends(require_passcode)])

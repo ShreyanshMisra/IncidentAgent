@@ -82,6 +82,7 @@ frontend is served from the same origin at `/`.
 | GET  | `/api/incidents/{id}/resolve/stream` | draft postmortem, **SSE stream** of the draft as it's written |
 | GET  | `/api/incidents/{id}/postmortem` | raw postmortem markdown |
 | POST | `/api/webhooks/sentry` | create an incident from a Sentry issue alert (HMAC-verified when configured) |
+| POST | `/api/webhooks/github` | create an incident from a GitHub push to the default branch (HMAC-verified when configured) |
 | POST | `/api/demo/reset` | wipe all incidents and re-seed the fixtures |
 | POST | `/api/demo/auth` | validate the demo passcode |
 
@@ -104,6 +105,43 @@ against a real stack trace — see `demo-data/broken-app/README.md` for
 step-by-step setup (and a sample payload to simulate the webhook without a
 Sentry account).
 
+## Live GitHub demo: push → detect → attribute
+
+This makes the "my deploy broke prod and the agent caught it" story literally
+true. A real `git push` opens an incident, and the agent reads the pushed
+repo's **actual commits** from the GitHub API to name the offending one — no
+fixtures on the trigger side.
+
+How `get_recent_commits` decides: repos present in `demo-data/commits.json`
+stay fixture-backed (the demo templates are deterministic); **any other repo is
+fetched live from `api.github.com`.** GitHub-push incidents use the
+`live-checkout` metrics profile, which is synthesized around the incident's
+detection time so symptom onset lands right after the pushed commit — keeping
+the agent's timing argument clean on a live-dated incident.
+
+Setup:
+1. Create a demo repo on GitHub (e.g. from `demo-data/broken-app/`).
+2. In the repo's **Settings → Webhooks → Add webhook**:
+   - Payload URL: `https://incidentagent.onrender.com/api/webhooks/github`
+   - Content type: `application/json`
+   - Secret: match `GITHUB_WEBHOOK_SECRET` on the server
+   - Events: **Just the push event**
+3. Set `GITHUB_SERVICE` (default `live-checkout`), `GITHUB_WEBHOOK_SECRET`, and
+   optionally `GITHUB_TOKEN` on Render.
+4. Commit a plausible bad change and `git push`. The incident appears in the
+   list within a few seconds (the list auto-polls), then hit **Analyze** — the
+   agent pulls the repo's real commits and attributes your push.
+
+Simulate the webhook locally without GitHub (points at a real public repo so
+the live commit fetch works):
+
+```bash
+curl -X POST localhost:8000/api/webhooks/github \
+  -H 'X-GitHub-Event: push' \
+  -H 'Content-Type: application/json' \
+  --data @demo-data/github-push-sample.json
+```
+
 ## Config (.env)
 
 - `ANTHROPIC_API_KEY` — required for analyze/postmortem.
@@ -113,6 +151,12 @@ Sentry account).
   incidents (defaults match the broken-app fixtures).
 - `SENTRY_CLIENT_SECRET` — optional; when set, Sentry webhooks must carry a
   valid HMAC signature.
+- `GITHUB_SERVICE` — service attributed to GitHub-push incidents (default
+  `live-checkout`; matches the anchored metrics/traffic fixtures).
+- `GITHUB_WEBHOOK_SECRET` — optional; when set, GitHub webhooks must carry a
+  valid `X-Hub-Signature-256` HMAC.
+- `GITHUB_TOKEN` — optional PAT for the commits API (private repos / higher
+  rate limits); public repos work unauthenticated.
 - `DEMO_PASSCODE` — optional; when set, gates the mutating/model endpoints
   behind a shared passcode (leave empty for local dev).
 - `DATABASE_URL` — SQLite by default; no Postgres needed for the demo.

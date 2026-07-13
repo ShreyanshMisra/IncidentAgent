@@ -16,6 +16,10 @@ export default function IncidentList() {
 
   useEffect(() => {
     load();
+    // Poll so incidents created out-of-band (e.g. a GitHub push webhook)
+    // appear within a few seconds without a manual refresh.
+    const id = setInterval(load, 5000);
+    return () => clearInterval(id);
   }, [load]);
 
   async function resetDemo() {

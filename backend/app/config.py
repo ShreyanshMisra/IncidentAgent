@@ -23,6 +23,18 @@ class Settings(BaseSettings):
     sentry_service: str = "broken-checkout"
     sentry_repo: str = "acme/broken-checkout"
 
+    # --- GitHub webhook / commit source (optional) ---
+    # Incidents created from GitHub push webhooks are attributed to this
+    # service (must match the live-checkout entries in metrics/traffic so the
+    # agent can correlate). The repo is taken from the push payload itself.
+    github_service: str = "live-checkout"
+    # If set, incoming GitHub webhooks must carry a valid HMAC signature
+    # (X-Hub-Signature-256 header) computed with this secret.
+    github_webhook_secret: str = ""
+    # Optional PAT for the GitHub commits API (private repos / higher rate
+    # limits). Public repos work unauthenticated, which is fine for the demo.
+    github_token: str = ""
+
     # --- Slack (optional) ---
     # If set, advisory posts are also delivered to this incoming webhook.
     slack_webhook_url: str = ""

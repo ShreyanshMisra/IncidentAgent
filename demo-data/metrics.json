@@ -44,5 +44,21 @@
       "requests_per_min": 240
     },
     "notes": "5xx spike (ZeroDivisionError) begins ~5 min after the 12:30 express-checkout deploy that skipped cart quantity validation; latency is flat, so this is an unhandled exception, not a slowdown."
+  },
+  "live-checkout": {
+    "anchor": "incident",
+    "interval_seconds": 60,
+    "baseline_minutes": 25,
+    "baseline": {
+      "error_rate_pct": 0.5,
+      "p95_latency_ms": 96,
+      "requests_per_min": 240
+    },
+    "spike": {
+      "error_rate_pct": [8.9, 12.4, 13.1, 12.7, 13.4, 12.9],
+      "p95_latency_ms": [520, 640, 610, 655, 630, 648],
+      "requests_per_min": [239, 236, 231, 228, 233, 230]
+    },
+    "notes": "error rate crossed the alert threshold within a minute of a deploy landing on the default branch; the onset lines up with the most recent push to the repo — check the latest commit."
   }
 }

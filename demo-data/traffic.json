@@ -17,6 +17,12 @@
     "conversion_rate": 0.04,
     "average_order_value_usd": 42.0
   },
+  "live-checkout": {
+    "requests_per_minute": 240,
+    "unique_users_per_minute": 60,
+    "conversion_rate": 0.04,
+    "average_order_value_usd": 42.0
+  },
   "search-service": {
     "requests_per_minute": 5200,
     "unique_users_per_minute": 1900,

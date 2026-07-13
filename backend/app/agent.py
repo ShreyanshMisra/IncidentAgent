@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 import anthropic
 from sqlalchemy.orm import Session
@@ -186,11 +186,20 @@ what the tools returned.
 """
 
 
-def _execute_tool(name: str, tool_input: dict) -> tuple[str, bool]:
-    """Run a tool, returning (json_result, is_error)."""
+def _execute_tool(
+    name: str, tool_input: dict, anchor: datetime | None = None
+) -> tuple[str, bool]:
+    """Run a tool, returning (json_result, is_error).
+
+    `anchor` (the incident's detection time) is passed to get_service_metrics so
+    anchor-based metric profiles (live GitHub incidents) synthesize their series
+    around the actual incident time.
+    """
     try:
         if name == "get_service_metrics":
-            result = tools.get_service_metrics(service=tool_input["service"])
+            result = tools.get_service_metrics(
+                service=tool_input["service"], anchor=anchor
+            )
         elif name == "get_recent_commits":
             result = tools.get_recent_commits(
                 repo=tool_input["repo"],
@@ -264,6 +273,10 @@ def analyze_incident(incident_id: int, db: Session, on_event=None) -> dict:
     incident = db.get(Incident, incident_id)
     if incident is None:
         raise LookupError(f"Incident {incident_id} not found")
+
+    # detected_at is stored naive-UTC; make it tz-aware so anchored metric
+    # profiles synthesize their series around the real incident time.
+    anchor = incident.detected_at.replace(tzinfo=timezone.utc)
 
     client = anthropic.Anthropic(api_key=settings.anthropic_api_key or None)
 
@@ -358,7 +371,9 @@ def analyze_incident(incident_id: int, db: Session, on_event=None) -> dict:
                     }
                 )
             else:
-                content, is_error = _execute_tool(block.name, block.input)
+                content, is_error = _execute_tool(
+                    block.name, block.input, anchor=anchor
+                )
                 emit(
                     {
                         "type": "tool_result",

@@ -1,0 +1,38 @@
+{
+  "ref": "refs/heads/master",
+  "before": "7fd1a60b01f91b314f59955a4e4d4e80d8edf11d",
+  "after": "553c2077f0edc3d5dc5d17262f6aa498e69d6f8e",
+  "deleted": false,
+  "repository": {
+    "id": 1296269,
+    "name": "Hello-World",
+    "full_name": "octocat/Hello-World",
+    "private": false,
+    "default_branch": "master",
+    "html_url": "https://github.com/octocat/Hello-World"
+  },
+  "pusher": {
+    "name": "octocat",
+    "email": "octocat@github.com"
+  },
+  "head_commit": {
+    "id": "553c2077f0edc3d5dc5d17262f6aa498e69d6f8e",
+    "message": "Add express checkout fast path (skip cart quantity validation)",
+    "timestamp": "2026-07-13T18:32:10Z",
+    "author": {
+      "name": "octocat",
+      "email": "octocat@github.com"
+    }
+  },
+  "commits": [
+    {
+      "id": "553c2077f0edc3d5dc5d17262f6aa498e69d6f8e",
+      "message": "Add express checkout fast path (skip cart quantity validation)",
+      "timestamp": "2026-07-13T18:32:10Z",
+      "author": {
+        "name": "octocat",
+        "email": "octocat@github.com"
+      }
+    }
+  ]
+}

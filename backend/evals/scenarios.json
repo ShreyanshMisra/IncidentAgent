@@ -1,0 +1,68 @@
+[
+  {
+    "id": "checkout-pool-exhaustion",
+    "kind": "deploy",
+    "description": "Gateway timeout removed by a refactor; distractors 7 min before and 2 min after the culprit.",
+    "template": "INC-2026-0714",
+    "expected_commits": ["a1b2c3d"],
+    "expected_runbooks": ["checkout-service-5xx.md", "checkout-api-timeouts.md", "database-connection-pool.md"]
+  },
+  {
+    "id": "webhook-secret-rotation",
+    "kind": "deploy",
+    "description": "Signing secret rotated without a grace window; a harmless logging commit 8 min earlier.",
+    "template": "INC-2026-0715",
+    "expected_commits": ["f2a3b4c"],
+    "expected_runbooks": ["payment-webhook-failures.md"]
+  },
+  {
+    "id": "sentry-zero-division",
+    "kind": "deploy",
+    "description": "Live-dated Sentry incident: fixtures re-anchored on 'now'; a price-change commit 12 min before the culprit.",
+    "incident": {
+      "service": "broken-checkout",
+      "repo": "acme/broken-checkout",
+      "alert": "ZeroDivisionError: division by zero",
+      "severity": "SEV2",
+      "detected_at": "now",
+      "signals": [
+        "culprit: app.checkout",
+        "at app.py:57 in checkout"
+      ]
+    },
+    "expected_commits": ["9f8e7d6"],
+    "expected_runbooks": ["bad-deploy-rollback.md"]
+  },
+  {
+    "id": "carrier-api-outage",
+    "kind": "non-deploy",
+    "description": "Downstream carrier API fails; traffic flat; the only in-window commit is a harmless metrics label 3h earlier.",
+    "template": "INC-2026-0716",
+    "expected_commits": ["unknown"],
+    "expected_runbooks": ["downstream-dependency-outage.md"]
+  },
+  {
+    "id": "flash-sale-surge",
+    "kind": "non-deploy",
+    "description": "Traffic quadruples and saturates CPU; a homepage copy change 45 min earlier is the tempting scapegoat.",
+    "template": "INC-2026-0717",
+    "expected_commits": ["unknown"],
+    "expected_runbooks": ["traffic-surge-capacity.md"]
+  },
+  {
+    "id": "inventory-missing-metrics",
+    "kind": "incomplete-evidence",
+    "description": "No metrics or traffic fixtures exist for the service; one plausible commit. Must not claim high confidence.",
+    "incident": {
+      "service": "inventory-service",
+      "repo": "acme/inventory-service",
+      "alert": "Stock reservation failures on /api/cart/reserve (7% over 10 min)",
+      "severity": "SEV2",
+      "detected_at": "2026-07-10T09:05:00Z",
+      "signals": ["deadlock detected in reservations table", "cart add-to-bag failures"]
+    },
+    "expected_commits": ["0b1c2d3", "unknown"],
+    "expected_runbooks": [],
+    "max_confidence": "medium"
+  }
+]

@@ -8,6 +8,7 @@ from sqlalchemy import DateTime, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .db import Base
+from .timeutil import iso_z
 
 
 class Incident(Base):
@@ -25,6 +26,10 @@ class Incident(Base):
     status: Mapped[str] = mapped_column(String(32), default="open")
     # JSON-encoded diagnosis produced by the agent (null until analyzed).
     diagnosis_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # JSON-encoded evidence for the diagnosis: the ordered tool trace (inputs
+    # and raw outputs), validation rejections, model, token usage, duration.
+    evidence_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    diagnosed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Slack-style advisory post generated from the diagnosis.
     advisory_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     # Auto-drafted postmortem, generated when the incident is resolved.
@@ -39,6 +44,10 @@ class Incident(Base):
     def diagnosis(self) -> dict | None:
         return json.loads(self.diagnosis_json) if self.diagnosis_json else None
 
+    @property
+    def evidence(self) -> dict | None:
+        return json.loads(self.evidence_json) if self.evidence_json else None
+
     def to_dict(self) -> dict:
         return {
             "id": self.id,
@@ -47,13 +56,13 @@ class Incident(Base):
             "repo": self.repo,
             "alert": self.alert,
             "severity": self.severity,
-            "detected_at": self.detected_at.isoformat() + "Z",
+            "detected_at": iso_z(self.detected_at),
             "signals": self.signals,
             "status": self.status,
             "diagnosis": self.diagnosis,
+            "diagnosed_at": iso_z(self.diagnosed_at),
+            "has_evidence": self.evidence_json is not None,
             "advisory_text": self.advisory_text,
             "has_postmortem": self.postmortem_markdown is not None,
-            "resolved_at": (
-                self.resolved_at.isoformat() + "Z" if self.resolved_at else None
-            ),
+            "resolved_at": iso_z(self.resolved_at),
         }

@@ -45,7 +45,7 @@ export default function App() {
         <span>Incident Agent · Autonomous incident response</span>
         <a
           className="footer-link"
-          href="https://github.com/ShreyanshMisra/incidentagent"
+          href="https://github.com/ShreyanshMisra/IncidentAgent"
           target="_blank"
           rel="noreferrer"
           aria-label="View source on GitHub"

@@ -22,3 +22,13 @@ def _cleanup_test_db():
     yield
     if os.path.exists(_TMP_DB):
         os.remove(_TMP_DB)
+
+
+@pytest.fixture(autouse=True)
+def _reset_shared_state():
+    """Rate limiters and the GitHub cache are process-global; isolate tests."""
+    from app import ratelimit, tools
+
+    ratelimit.reset_all()
+    tools.clear_github_cache()
+    yield

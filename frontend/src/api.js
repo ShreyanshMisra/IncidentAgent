@@ -8,31 +8,30 @@ export const API_BASE =
 // the SPA's client-side routes).
 const BASE = `${API_BASE}/api`;
 
-const PASSCODE_KEY = "incident-agent-passcode";
-
-export function getPasscode() {
-  return localStorage.getItem(PASSCODE_KEY) || "";
-}
-
-export function setPasscode(value) {
-  localStorage.setItem(PASSCODE_KEY, value);
+// Older builds kept the passcode in localStorage; it now lives server-side as
+// an HttpOnly session cookie, so drop any stale copy.
+try {
+  localStorage.removeItem("incident-agent-passcode");
+} catch {
+  /* storage unavailable */
 }
 
 /**
- * Build a URL for an SSE endpoint. EventSource can't set headers, so the demo
- * passcode (if any) rides as a query param instead.
+ * Open an SSE stream. Auth rides on the HttpOnly session cookie (EventSource
+ * sends cookies; withCredentials covers the cross-port dev setup), so the
+ * passcode never appears in a URL.
  */
-export function streamUrl(path) {
-  const pass = getPasscode();
-  const suffix = pass ? `?passcode=${encodeURIComponent(pass)}` : "";
-  return `${BASE}${path}${suffix}`;
+export function openStream(path) {
+  return new EventSource(`${BASE}${path}`, { withCredentials: true });
 }
 
 async function request(path, options = {}) {
   const headers = { "Content-Type": "application/json", ...(options.headers || {}) };
-  const pass = getPasscode();
-  if (pass) headers["X-Demo-Passcode"] = pass;
-  const res = await fetch(`${BASE}${path}`, { ...options, headers });
+  const res = await fetch(`${BASE}${path}`, {
+    ...options,
+    headers,
+    credentials: "include",
+  });
   if (!res.ok) {
     let detail = `${res.status} ${res.statusText}`;
     try {
@@ -41,7 +40,9 @@ async function request(path, options = {}) {
     } catch {
       /* non-JSON error body */
     }
-    throw new Error(detail);
+    const error = new Error(detail);
+    error.status = res.status;
+    throw error;
   }
   const contentType = res.headers.get("content-type") || "";
   return contentType.includes("application/json") ? res.json() : res.text();
@@ -51,14 +52,19 @@ export const api = {
   health: () => request("/health"),
   listIncidents: () => request("/incidents"),
   getIncident: (id) => request(`/incidents/${id}`),
+  getEvidence: (id) => request(`/incidents/${id}/evidence`),
   listTemplates: () => request("/templates"),
+  listServices: () => request("/services"),
   createIncident: (body) =>
     request("/incidents", { method: "POST", body: JSON.stringify(body) }),
-  analyzeIncident: (id) => request(`/incidents/${id}/analyze`, { method: "POST" }),
-  resolveIncident: (id) => request(`/incidents/${id}/resolve`, { method: "POST" }),
   getPostmortem: (id) => request(`/incidents/${id}/postmortem`),
   resetDemo: () => request("/demo/reset", { method: "POST" }),
-  demoAuth: () => request("/demo/auth", { method: "POST" }),
+  /** No passcode: checks the existing session. With one: exchanges it for a cookie. */
+  authenticate: (passcode) =>
+    request("/demo/auth", {
+      method: "POST",
+      headers: passcode ? { "X-Demo-Passcode": passcode } : {},
+    }),
 };
 
 export function formatTime(iso) {
@@ -67,6 +73,16 @@ export function formatTime(iso) {
   return d.toLocaleString(undefined, {
     month: "short",
     day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "UTC",
+    hour12: false,
+  });
+}
+
+export function formatClock(iso) {
+  if (!iso) return "";
+  return new Date(iso).toLocaleTimeString(undefined, {
     hour: "2-digit",
     minute: "2-digit",
     timeZone: "UTC",

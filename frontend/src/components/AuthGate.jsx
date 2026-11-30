@@ -1,16 +1,21 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, setPasscode } from "../api";
+import { api } from "../api";
+
+// The free Render instance sleeps when idle; a cold start takes ~20-30s.
+const SLOW_START_MS = 1500;
 
 /**
  * Gates the app behind the demo passcode when the backend requires one.
  *
- * On mount it asks /health whether a passcode is required; if so, it validates
- * any stored passcode against /demo/auth. When validation fails it shows a
- * passcode form. If the backend is unreachable it renders the app anyway so
- * the app can surface its own connection error.
+ * On mount it asks /health whether a passcode is required; if so, it checks
+ * for an existing session cookie via /demo/auth. When that fails it shows a
+ * passcode form, which exchanges the passcode for an HttpOnly cookie. If the
+ * backend is unreachable it renders the app anyway so the app can surface its
+ * own connection error.
  */
 export function AuthGate({ children }) {
   const [state, setState] = useState("checking"); // checking | ok | locked
+  const [slow, setSlow] = useState(false);
   const [input, setInput] = useState("");
   const [error, setError] = useState(null);
   const [submitting, setSubmitting] = useState(false);
@@ -28,7 +33,7 @@ export function AuthGate({ children }) {
       return;
     }
     try {
-      await api.demoAuth(); // validates the stored passcode, if any
+      await api.authenticate(); // valid session cookie?
       setState("ok");
     } catch {
       setState("locked");
@@ -37,15 +42,16 @@ export function AuthGate({ children }) {
 
   useEffect(() => {
     verify();
+    const timer = setTimeout(() => setSlow(true), SLOW_START_MS);
+    return () => clearTimeout(timer);
   }, [verify]);
 
   async function submit(e) {
     e.preventDefault();
     setError(null);
     setSubmitting(true);
-    setPasscode(input.trim());
     try {
-      await api.demoAuth();
+      await api.authenticate(input.trim());
       setState("ok");
     } catch {
       setError("That passcode didn't work.");
@@ -54,7 +60,7 @@ export function AuthGate({ children }) {
     }
   }
 
-  if (state === "checking") return null;
+  if (state === "checking") return <WakingUp slow={slow} />;
   if (state === "ok") return children;
 
   return (
@@ -74,6 +80,33 @@ export function AuthGate({ children }) {
           {submitting ? "Checking…" : "Enter"}
         </button>
       </form>
+    </div>
+  );
+}
+
+function WakingUp({ slow }) {
+  return (
+    <div className="auth-gate" role="status" aria-live="polite">
+      <div className={`waking ${slow ? "waking-visible" : ""}`}>
+        <span className="brand-mark waking-mark" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+            strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
+          </svg>
+        </span>
+        <h1>Incident Agent</h1>
+        {slow && (
+          <>
+            <p className="waking-title">
+              <span className="spinner" /> Waking up the demo server…
+            </p>
+            <p className="auth-sub">
+              It runs on a free instance that sleeps when idle. The first load
+              takes about 20–30 seconds; after that it&apos;s instant.
+            </p>
+          </>
+        )}
+      </div>
     </div>
   );
 }

@@ -6,6 +6,7 @@ import { Skeleton } from "../components/Skeleton";
 
 export default function NewIncident() {
   const [templates, setTemplates] = useState(null);
+  const [catalog, setCatalog] = useState(null);
   const [error, setError] = useState(null);
   const [firing, setFiring] = useState(null); // template id or "custom"
   const navigate = useNavigate();
@@ -20,7 +21,12 @@ export default function NewIncident() {
 
   useEffect(() => {
     api.listTemplates().then(setTemplates).catch((e) => setError(e.message));
+    api.listServices().then(setCatalog).catch(() => {});
   }, []);
+
+  const serviceInfo = catalog?.services?.[custom.service.trim()];
+  const repo = custom.repo.trim();
+  const repoIsFixture = catalog?.fixture_repos?.includes(repo);
 
   async function fire(body, key) {
     setFiring(key);
@@ -50,7 +56,7 @@ export default function NewIncident() {
       <h2 className="section-title">Sample incidents</h2>
       <div className="template-grid">
         {!templates &&
-          [0, 1].map((i) => (
+          [0, 1, 2, 3].map((i) => (
             <div className="template-card" key={i}>
               <div className="template-head">
                 <Skeleton w={42} h={19} />
@@ -71,8 +77,8 @@ export default function NewIncident() {
             </div>
             <p className="template-alert">{template.alert}</p>
             <ul className="template-signals">
-              {template.signals.slice(0, 3).map((signal) => (
-                <li key={signal}>{signal}</li>
+              {template.signals.slice(0, 3).map((signal, i) => (
+                <li key={i}>{signal}</li>
               ))}
             </ul>
             <button
@@ -113,19 +119,48 @@ export default function NewIncident() {
             Service
             <input
               required
+              list="known-services"
               placeholder="checkout-service"
               value={custom.service}
               onChange={(e) => setCustom({ ...custom, service: e.target.value })}
             />
+            <datalist id="known-services">
+              {Object.keys(catalog?.services ?? {}).map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+            {custom.service.trim() && catalog && (
+              <span className="field-hint">
+                {serviceInfo
+                  ? [
+                      serviceInfo.has_metrics ? "✓ metrics" : "✕ no metrics",
+                      serviceInfo.has_traffic ? "✓ traffic/impact" : "✕ no traffic data",
+                    ].join(" · ")
+                  : "✕ no metrics or traffic data — the agent will report missing evidence"}
+              </span>
+            )}
           </label>
           <label>
             Repository
             <input
               required
+              list="known-repos"
               placeholder="acme/checkout-service"
               value={custom.repo}
               onChange={(e) => setCustom({ ...custom, repo: e.target.value })}
             />
+            <datalist id="known-repos">
+              {(catalog?.fixture_repos ?? []).map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+            {repo && catalog && (
+              <span className="field-hint">
+                {repoIsFixture
+                  ? "✓ fixture commits with diffs"
+                  : "↗ read live from the GitHub API (public repos)"}
+              </span>
+            )}
           </label>
           <label>
             Severity
@@ -158,8 +193,9 @@ export default function NewIncident() {
           />
         </label>
         <div className="form-note">
-          Note: the demo fixtures only contain commit/traffic data for the sample
-          services. The agent reasons best when the repo matches a known fixture.
+          Metrics and traffic are simulated per service; pick a service from the list
+          for full evidence. Repositories outside the fixtures are read live from
+          GitHub, so a real public repo works too.
         </div>
         <button className="btn btn-primary" disabled={firing !== null} type="submit">
           {firing === "custom" ? "Firing…" : "Trigger custom incident"}

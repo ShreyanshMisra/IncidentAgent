@@ -5,6 +5,7 @@ import { StatusBadge, SeverityBadge } from "../components/StatusBadge";
 import { SlackCard } from "../components/SlackCard";
 import { AgentStream } from "../components/AgentStream";
 import { PostmortemStream } from "../components/PostmortemStream";
+import { EvidencePanel } from "../components/EvidencePanel";
 import { Markdown, MarkdownInline } from "../components/Markdown";
 import { Skeleton } from "../components/Skeleton";
 
@@ -13,6 +14,7 @@ const CONFIDENCE_LEVEL = { low: 1, medium: 2, high: 3 };
 export default function IncidentDetail() {
   const { id } = useParams();
   const [incident, setIncident] = useState(null);
+  const [evidence, setEvidence] = useState(null);
   const [postmortem, setPostmortem] = useState(null);
   const [working, setWorking] = useState(null); // "analyze" | "resolve" | null
   const [error, setError] = useState(null);
@@ -20,9 +22,8 @@ export default function IncidentDetail() {
   const load = useCallback(async () => {
     const data = await api.getIncident(id);
     setIncident(data);
-    if (data.has_postmortem) {
-      setPostmortem(await api.getPostmortem(id));
-    }
+    setEvidence(data.has_evidence ? await api.getEvidence(id) : null);
+    setPostmortem(data.has_postmortem ? await api.getPostmortem(id) : null);
     // Reattach to a run still in flight from a previous visit: mounting the
     // stream component reconnects to the SSE endpoint, which replays the run's
     // buffered events and then follows it live to completion. Don't clobber a
@@ -40,12 +41,12 @@ export default function IncidentDetail() {
     load().catch((e) => setError(e.message));
   }, [load]);
 
-  function analyze() {
+  function start(kind) {
     setError(null);
-    setWorking("analyze"); // AgentStream opens the SSE connection
+    setWorking(kind); // the stream component opens the SSE connection
   }
 
-  async function onStreamDone() {
+  async function onRunDone() {
     try {
       await load();
     } catch (e) {
@@ -55,28 +56,7 @@ export default function IncidentDetail() {
     }
   }
 
-  function onStreamError(message) {
-    setError(message);
-    setWorking(null);
-    load().catch(() => {});
-  }
-
-  function resolve() {
-    setError(null);
-    setWorking("resolve"); // PostmortemStream opens the SSE connection
-  }
-
-  async function onPostmortemDone() {
-    try {
-      await load();
-    } catch (e) {
-      setError(e.message);
-    } finally {
-      setWorking(null);
-    }
-  }
-
-  function onPostmortemError(message) {
+  function onRunError(message) {
     setError(message);
     setWorking(null);
     load().catch(() => {});
@@ -86,7 +66,8 @@ export default function IncidentDetail() {
   if (!incident) return <DetailSkeleton />;
 
   const diagnosis = incident.diagnosis;
-  const displayStatus = working === "analyze" ? "analyzing" : incident.status;
+  const displayStatus =
+    working === "analyze" ? "analyzing" : working === "resolve" ? "resolving" : incident.status;
 
   return (
     <div className="page">
@@ -107,9 +88,7 @@ export default function IncidentDetail() {
             {incident.service} · <code className="repo">{incident.repo}</code>
           </span>
           <span>Detected {formatTime(incident.detected_at)} UTC</span>
-          {incident.resolved_at && (
-            <span>Resolved {formatTime(incident.resolved_at)} UTC</span>
-          )}
+          {incident.resolved_at && <span>Resolved {formatTime(incident.resolved_at)} UTC</span>}
         </div>
       </div>
 
@@ -121,8 +100,8 @@ export default function IncidentDetail() {
         {incident.signals.length > 0 && (
           <div className="signals">
             <div className="signals-label">Observed signals</div>
-            {incident.signals.map((signal) => (
-              <div key={signal} className="signal-line">
+            {incident.signals.map((signal, i) => (
+              <div key={i} className="signal-line">
                 <span className="signal-tick">▸</span> {signal}
               </div>
             ))}
@@ -133,11 +112,7 @@ export default function IncidentDetail() {
       {/* --- Agent section ------------------------------------------------ */}
 
       {working === "analyze" && (
-        <AgentStream
-          incidentId={id}
-          onDone={onStreamDone}
-          onError={onStreamError}
-        />
+        <AgentStream incidentId={id} onDone={onRunDone} onError={onRunError} />
       )}
 
       {!diagnosis && working !== "analyze" && (
@@ -145,11 +120,12 @@ export default function IncidentDetail() {
           <div>
             <h2 className="card-title">Run the agent</h2>
             <p className="cta-sub">
-              The agent will pull recent commits, search runbooks, estimate impact,
-              and draft an advisory, then report back with a structured diagnosis.
+              The agent pulls metrics and recent commits, searches runbooks, estimates impact,
+              and drafts an advisory, then reports back with a structured, evidence-checked
+              diagnosis.
             </p>
           </div>
-          <button className="btn btn-primary btn-lg" onClick={analyze}>
+          <button className="btn btn-primary btn-lg" onClick={() => start("analyze")}>
             Analyze incident
           </button>
         </section>
@@ -161,11 +137,8 @@ export default function IncidentDetail() {
             <h2 className="card-title">
               Diagnosis
               <ConfidenceMeter confidence={diagnosis.confidence} />
-              {incident.status !== "resolved" && (
-                <button
-                  className="btn btn-ghost btn-sm card-title-action"
-                  onClick={analyze}
-                >
+              {incident.status !== "resolved" && !working && (
+                <button className="btn btn-ghost btn-sm card-title-action" onClick={() => start("analyze")}>
                   Re-analyze
                 </button>
               )}
@@ -173,7 +146,9 @@ export default function IncidentDetail() {
             <div className="diagnosis-grid">
               <div className="diagnosis-item">
                 <div className="diagnosis-label">Likely offending commit</div>
-                <code className="commit-chip">{diagnosis.likely_commit}</code>
+                <code className="commit-chip">
+                  {diagnosis.likely_commit === "unknown" ? "none identified" : diagnosis.likely_commit}
+                </code>
               </div>
               <div className="diagnosis-item">
                 <div className="diagnosis-label">Runbook cited</div>
@@ -190,8 +165,8 @@ export default function IncidentDetail() {
               <div className="diagnosis-item diagnosis-wide">
                 <div className="diagnosis-label">Suggested next steps</div>
                 <ol className="next-steps">
-                  {diagnosis.suggested_next_steps?.map((step) => (
-                    <li key={step}>
+                  {diagnosis.suggested_next_steps?.map((step, i) => (
+                    <li key={i}>
                       <MarkdownInline source={step} />
                     </li>
                   ))}
@@ -200,22 +175,20 @@ export default function IncidentDetail() {
             </div>
           </section>
 
+          {evidence && <EvidencePanel evidence={evidence} diagnosis={diagnosis} />}
+
           {incident.advisory_text && (
             <section>
               <h2 className="section-title">Advisory post</h2>
               <SlackCard
                 text={incident.advisory_text}
-                timestamp={incident.detected_at}
+                timestamp={incident.diagnosed_at ?? incident.detected_at}
               />
             </section>
           )}
 
           {working === "resolve" && (
-            <PostmortemStream
-              incidentId={id}
-              onDone={onPostmortemDone}
-              onError={onPostmortemError}
-            />
+            <PostmortemStream incidentId={id} onDone={onRunDone} onError={onRunError} />
           )}
 
           {incident.status !== "resolved" && working !== "resolve" && (
@@ -223,11 +196,11 @@ export default function IncidentDetail() {
               <div>
                 <h2 className="card-title">Wrap up</h2>
                 <p className="cta-sub">
-                  Mark the incident resolved and have the agent draft a blameless
-                  postmortem from everything above.
+                  Mark the incident resolved and have the agent draft a blameless postmortem
+                  from everything above.
                 </p>
               </div>
-              <button className="btn btn-green btn-lg" onClick={resolve}>
+              <button className="btn btn-green btn-lg" onClick={() => start("resolve")}>
                 Resolve &amp; generate postmortem
               </button>
             </section>

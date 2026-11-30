@@ -11,19 +11,45 @@ export default function IncidentList() {
   const navigate = useNavigate();
 
   const load = useCallback(() => {
-    api.listIncidents().then(setIncidents).catch((e) => setError(e.message));
+    api
+      .listIncidents()
+      .then((rows) => {
+        setIncidents(rows);
+        setError(null); // a successful poll clears a transient failure
+      })
+      .catch((e) => setError(e.message));
   }, []);
 
   useEffect(() => {
     load();
     // Poll so incidents created out-of-band (e.g. a GitHub push webhook)
-    // appear within a few seconds without a manual refresh.
-    const id = setInterval(load, 5000);
-    return () => clearInterval(id);
+    // appear within a few seconds — but only while the tab is visible.
+    let id = null;
+    const startPolling = () => {
+      if (id === null) id = setInterval(load, 5000);
+    };
+    const stopPolling = () => {
+      clearInterval(id);
+      id = null;
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        load();
+        startPolling();
+      }
+    };
+    if (!document.hidden) startPolling();
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      stopPolling();
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
   }, [load]);
 
   async function resetDemo() {
-    if (!window.confirm("Reset demo data? This deletes all incidents and restores the two seed incidents.")) {
+    if (!window.confirm("Reset demo data? This deletes all incidents and restores the sample incidents.")) {
       return;
     }
     setResetting(true);
@@ -39,10 +65,11 @@ export default function IncidentList() {
     }
   }
 
-  if (error) {
+  if (error && !incidents) {
     return (
       <div className="error-banner">
-        Couldn&apos;t reach the backend: {error}. Is uvicorn running on :8000?
+        Couldn&apos;t reach the backend: {error}.
+        {import.meta.env.DEV && " Is uvicorn running on :8000?"}
       </div>
     );
   }
@@ -73,6 +100,8 @@ export default function IncidentList() {
           </Link>
         </div>
       </div>
+
+      {error && <div className="error-banner">{error}</div>}
 
       {!incidents ? (
         <ListSkeleton />

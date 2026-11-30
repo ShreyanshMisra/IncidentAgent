@@ -1,49 +1,128 @@
 {
   "checkout-service": {
-    "window": "2026-07-07T13:40:00Z/2026-07-07T14:10:00Z",
+    "window": "2026-07-07T13:35:00Z/2026-07-07T14:05:00Z",
     "interval_seconds": 300,
     "series": {
-      "error_rate_pct": [0.3, 0.4, 0.3, 0.5, 6.1, 12.4, 12.9],
-      "requests_per_min": [1820, 1795, 1840, 1810, 1770, 1602, 1488],
-      "p95_latency_ms": [370, 385, 379, 392, 1450, 3800, 4200],
-      "active_db_connections": [18, 20, 19, 22, 29, 30, 30]
+      "error_rate_pct": [
+        0.3,
+        0.4,
+        0.3,
+        0.5,
+        0.4,
+        6.1,
+        12.4
+      ],
+      "requests_per_min": [
+        1820,
+        1795,
+        1840,
+        1810,
+        1805,
+        1770,
+        1602
+      ],
+      "p95_latency_ms": [
+        370,
+        385,
+        379,
+        392,
+        381,
+        1450,
+        4200
+      ],
+      "active_db_connections": [
+        18,
+        20,
+        19,
+        22,
+        21,
+        29,
+        30
+      ]
     },
     "baseline": {
       "error_rate_pct": 0.4,
       "p95_latency_ms": 385,
       "requests_per_min": 1810
-    },
-    "notes": "error_rate and p95 latency spike in the interval immediately after the 13:58 deploy; active_db_connections pin at 30 (pool size 10 + overflow 20), consistent with connection-pool exhaustion."
+    }
   },
   "payments-webhooks": {
-    "window": "2026-07-07T09:25:00Z/2026-07-07T09:55:00Z",
+    "window": "2026-07-07T09:20:00Z/2026-07-07T09:50:00Z",
     "interval_seconds": 300,
     "series": {
-      "error_rate_pct": [1.1, 1.3, 22.0, 33.5, 34.8, 34.0, 33.2],
-      "requests_per_min": [948, 952, 951, 949, 955, 950, 953],
-      "p95_latency_ms": [118, 121, 119, 122, 120, 123, 119]
+      "error_rate_pct": [
+        1.1,
+        1.2,
+        1.3,
+        22.0,
+        33.5,
+        34.8,
+        34.0
+      ],
+      "requests_per_min": [
+        948,
+        952,
+        951,
+        949,
+        955,
+        950,
+        953
+      ],
+      "p95_latency_ms": [
+        118,
+        121,
+        119,
+        122,
+        120,
+        123,
+        119
+      ]
     },
     "baseline": {
       "error_rate_pct": 1.2,
       "p95_latency_ms": 120,
       "requests_per_min": 950
-    },
-    "notes": "signature verification failures begin ~5 min after the 09:30 signing-secret rotation; request volume and latency are flat, so this is a verification-logic failure, not load or a downstream slowdown."
+    }
   },
   "broken-checkout": {
+    "anchor": "incident",
+    "reference_time": "2026-07-07T12:55:00Z",
     "window": "2026-07-07T12:25:00Z/2026-07-07T12:55:00Z",
     "interval_seconds": 300,
     "series": {
-      "error_rate_pct": [0.5, 0.6, 9.8, 14.2, 15.0, 14.6, 15.1],
-      "requests_per_min": [238, 242, 240, 239, 244, 241, 243],
-      "p95_latency_ms": [95, 98, 96, 110, 105, 108, 106]
+      "error_rate_pct": [
+        0.5,
+        0.6,
+        9.8,
+        14.2,
+        15.0,
+        14.6,
+        15.1
+      ],
+      "requests_per_min": [
+        238,
+        242,
+        240,
+        239,
+        244,
+        241,
+        243
+      ],
+      "p95_latency_ms": [
+        95,
+        98,
+        96,
+        110,
+        105,
+        108,
+        106
+      ]
     },
     "baseline": {
       "error_rate_pct": 0.5,
       "p95_latency_ms": 96,
       "requests_per_min": 240
-    },
-    "notes": "5xx spike (ZeroDivisionError) begins ~5 min after the 12:30 express-checkout deploy that skipped cart quantity validation; latency is flat, so this is an unhandled exception, not a slowdown."
+    }
   },
   "live-checkout": {
     "anchor": "incident",
@@ -55,10 +134,133 @@
       "requests_per_min": 240
     },
     "spike": {
-      "error_rate_pct": [8.9, 12.4, 13.1, 12.7, 13.4, 12.9],
-      "p95_latency_ms": [520, 640, 610, 655, 630, 648],
-      "requests_per_min": [239, 236, 231, 228, 233, 230]
+      "error_rate_pct": [
+        8.9,
+        12.4,
+        13.1,
+        12.7,
+        13.4,
+        12.9
+      ],
+      "p95_latency_ms": [
+        520,
+        640,
+        610,
+        655,
+        630,
+        648
+      ],
+      "requests_per_min": [
+        239,
+        236,
+        231,
+        228,
+        233,
+        230
+      ]
+    }
+  },
+  "shipping-quotes": {
+    "window": "2026-07-08T15:50:00Z/2026-07-08T16:20:00Z",
+    "interval_seconds": 300,
+    "series": {
+      "error_rate_pct": [
+        0.6,
+        0.5,
+        0.7,
+        0.6,
+        7.9,
+        18.2,
+        18.6
+      ],
+      "requests_per_min": [
+        620,
+        615,
+        630,
+        622,
+        618,
+        640,
+        655
+      ],
+      "p95_latency_ms": [
+        210,
+        205,
+        215,
+        212,
+        4900,
+        6800,
+        6750
+      ],
+      "upstream_carrier_api_error_pct": [
+        0.2,
+        0.3,
+        0.2,
+        0.2,
+        41.0,
+        88.5,
+        90.1
+      ]
     },
-    "notes": "error rate crossed the alert threshold within a minute of a deploy landing on the default branch; the onset lines up with the most recent push to the repo — check the latest commit."
+    "baseline": {
+      "error_rate_pct": 0.6,
+      "p95_latency_ms": 210,
+      "requests_per_min": 620
+    }
+  },
+  "storefront-api": {
+    "window": "2026-07-09T17:45:00Z/2026-07-09T18:15:00Z",
+    "interval_seconds": 300,
+    "series": {
+      "error_rate_pct": [
+        0.3,
+        0.3,
+        0.4,
+        0.3,
+        3.8,
+        5.6,
+        5.9
+      ],
+      "requests_per_min": [
+        2100,
+        2150,
+        2080,
+        2120,
+        6900,
+        8400,
+        8650
+      ],
+      "p95_latency_ms": [
+        180,
+        175,
+        182,
+        178,
+        1250,
+        2300,
+        2450
+      ],
+      "cpu_utilization_pct": [
+        41,
+        43,
+        40,
+        42,
+        96,
+        99,
+        99
+      ],
+      "ready_pods": [
+        12,
+        12,
+        12,
+        12,
+        12,
+        14,
+        16
+      ]
+    },
+    "baseline": {
+      "error_rate_pct": 0.3,
+      "p95_latency_ms": 180,
+      "requests_per_min": 2110
+    }
   }
 }

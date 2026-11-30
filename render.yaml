@@ -7,10 +7,12 @@ services:
     runtime: docker
     plan: free
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /health
+    # Must hit a real API route: /health would fall through to the SPA's
+    # index.html and pass even when the API is broken.
+    healthCheckPath: /api/health
     autoDeploy: true
-    # The SSE run registry is in-process — keep this a single instance. Render's
-    # free plan is single-instance already; do not enable scaling on paid plans.
+    # The SSE run registry and rate limiters are in-process — keep this a
+    # single instance. Render's free plan is single-instance already.
     numInstances: 1
     envVars:
       # Required — set the real value in the dashboard (never commit it).
@@ -19,10 +21,21 @@ services:
       # Recommended — gates the money-spending endpoints behind a passcode.
       - key: DEMO_PASSCODE
         sync: false
-      # Optional — only if you wire up a real Sentry webhook (enables HMAC check).
+      # Required for the webhooks: in production an unset secret disables the
+      # corresponding webhook (503) instead of accepting unsigned requests.
       - key: SENTRY_CLIENT_SECRET
+        sync: false
+      - key: GITHUB_WEBHOOK_SECRET
+        sync: false
+      # Optional — higher GitHub API rate limits for live commit fetches.
+      - key: GITHUB_TOKEN
         sync: false
       - key: ANTHROPIC_MODEL
         value: claude-sonnet-4-6
       - key: ENVIRONMENT
         value: production
+      # Spend guards (see backend/app/ratelimit.py).
+      - key: RUNS_PER_IP_PER_HOUR
+        value: "6"
+      - key: RUNS_PER_DAY
+        value: "60"

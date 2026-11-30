@@ -1,10 +1,13 @@
 """In-memory registry of live streaming runs (analysis + postmortem) for SSE.
 
-Design: the work runs once in a worker thread per incident; events are buffered
-on the run. Subscribers (SSE connections) replay the buffer from the start and
-then follow live. This makes the stream endpoints idempotent — a duplicate
-connection (React StrictMode, reconnect) attaches to the existing run instead
-of starting a second Claude loop.
+This is the only execution path for model runs. The work runs once in a
+worker thread per incident; each worker opens its own DB session (sessions
+are never shared across threads). Events are buffered on the run with
+monotonic ids, and subscribers (SSE connections) replay the buffer and then
+follow live. That makes the stream endpoints idempotent — a duplicate
+connection (React StrictMode, a reconnect) attaches to the existing run
+instead of starting a second Claude loop — and a reconnect that sends
+Last-Event-ID resumes after the last event it saw instead of from the top.
 """
 from __future__ import annotations
 
@@ -33,19 +36,23 @@ class StreamRun:
             self.done = True
             self._cond.notify_all()
 
-    def subscribe(self) -> Iterator[dict | None]:
-        """Yield buffered events then follow live. Yields None as a heartbeat."""
-        index = 0
+    def subscribe(self, after: int = -1) -> Iterator[tuple[int, dict] | None]:
+        """Yield (id, event) for events with id > `after`, then follow live.
+
+        An event's id is its index in the buffer. Yields None as a heartbeat.
+        """
+        index = max(after + 1, 0)
         while True:
             with self._cond:
                 while len(self.events) <= index and not self.done:
                     if not self._cond.wait(timeout=HEARTBEAT_SECONDS):
                         break  # heartbeat tick
                 batch = self.events[index:]
+                first = index
                 index += len(batch)
                 finished = self.done and index >= len(self.events)
             if batch:
-                yield from batch
+                yield from enumerate(batch, start=first)
             elif not finished:
                 yield None  # keep the SSE connection alive
             if finished:
@@ -57,12 +64,20 @@ def _get_or_start(
     lock: threading.Lock,
     incident_id: int,
     worker: Callable[[int, StreamRun], None],
+    before_start: Callable[[], None] | None = None,
 ) -> StreamRun:
-    """Return the live run for this incident, starting one if needed."""
+    """Return the live run for this incident, starting one if needed.
+
+    `before_start` runs (under the lock) only when a new run is about to
+    start — the hook for rate limiting, so attaching to an in-flight run is
+    always free. If it raises, no run starts.
+    """
     with lock:
         run = registry.get(incident_id)
         if run is not None and not run.done:
             return run
+        if before_start is not None:
+            before_start()
         run = StreamRun()
         registry[incident_id] = run
 
@@ -95,6 +110,12 @@ def _run_wrapped(
                 del registry[incident_id]
 
 
+def _is_running(registry: dict[int, StreamRun], lock: threading.Lock, incident_id: int) -> bool:
+    with lock:
+        run = registry.get(incident_id)
+        return run is not None and not run.done
+
+
 # --- Analysis runs ---------------------------------------------------------
 
 _analysis_registry: dict[int, StreamRun] = {}
@@ -110,10 +131,12 @@ def _analyze_worker(incident_id: int, run: StreamRun) -> None:
         analyze_incident(incident_id, db, on_event=run.emit)
 
 
-def get_or_start_run(incident_id: int) -> StreamRun:
+def get_or_start_run(
+    incident_id: int, before_start: Callable[[], None] | None = None
+) -> StreamRun:
     """Return the live analysis run for this incident, starting one if needed."""
     return _get_or_start(
-        _analysis_registry, _analysis_lock, incident_id, _analyze_worker
+        _analysis_registry, _analysis_lock, incident_id, _analyze_worker, before_start
     )
 
 
@@ -123,9 +146,7 @@ def is_analysis_running(incident_id: int) -> bool:
     Unlike get_or_start_run, this never starts a run — it's a passive probe so
     the UI can tell whether to reattach to a live stream after navigating away.
     """
-    with _analysis_lock:
-        run = _analysis_registry.get(incident_id)
-        return run is not None and not run.done
+    return _is_running(_analysis_registry, _analysis_lock, incident_id)
 
 
 # --- Postmortem runs -------------------------------------------------------
@@ -142,15 +163,24 @@ def _postmortem_worker(incident_id: int, run: StreamRun) -> None:
         generate_postmortem(incident_id, db, on_event=run.emit)
 
 
-def get_or_start_postmortem_run(incident_id: int) -> StreamRun:
+def get_or_start_postmortem_run(
+    incident_id: int, before_start: Callable[[], None] | None = None
+) -> StreamRun:
     """Return the live postmortem run for this incident, starting one if needed."""
     return _get_or_start(
-        _postmortem_registry, _postmortem_lock, incident_id, _postmortem_worker
+        _postmortem_registry, _postmortem_lock, incident_id, _postmortem_worker, before_start
     )
 
 
 def is_postmortem_running(incident_id: int) -> bool:
     """True if a postmortem run for this incident is in flight (read-only)."""
+    return _is_running(_postmortem_registry, _postmortem_lock, incident_id)
+
+
+def any_run_active() -> bool:
+    """True if any analysis or postmortem worker is still running."""
+    with _analysis_lock:
+        if any(not r.done for r in _analysis_registry.values()):
+            return True
     with _postmortem_lock:
-        run = _postmortem_registry.get(incident_id)
-        return run is not None and not run.done
+        return any(not r.done for r in _postmortem_registry.values())

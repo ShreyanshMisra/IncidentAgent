@@ -14,7 +14,7 @@
   },
   {
     "external_id": "INC-2026-0715",
-    "detected_at": "2026-07-07T10:40:00Z",
+    "detected_at": "2026-07-07T09:50:00Z",
     "service": "payments-webhooks",
     "repo": "acme/payments-webhooks",
     "alert": "Webhook delivery failure rate 34% over 10 min (signature verification errors)",
@@ -23,6 +23,32 @@
       "InvalidSignature exceptions spiking in webhook consumer",
       "partner retry queue depth growing",
       "no infrastructure changes in the window"
+    ]
+  },
+  {
+    "external_id": "INC-2026-0716",
+    "detected_at": "2026-07-08T16:20:00Z",
+    "service": "shipping-quotes",
+    "repo": "acme/shipping-quotes",
+    "alert": "Shipping quote errors at 18.6% and p95 latency 6.8s on /api/shipping/quote",
+    "severity": "SEV2",
+    "signals": [
+      "quote requests timing out after 5s",
+      "carrier-rates client logging 503 Service Unavailable",
+      "checkout page shows 'shipping unavailable' for some carts"
+    ]
+  },
+  {
+    "external_id": "INC-2026-0717",
+    "detected_at": "2026-07-09T18:15:00Z",
+    "service": "storefront-api",
+    "repo": "acme/storefront-api",
+    "alert": "storefront-api 5xx at 5.9% and p95 latency 2.4s (baseline 180ms)",
+    "severity": "SEV2",
+    "signals": [
+      "HPA scaled storefront pods 12 -> 16",
+      "CPU saturation on storefront pods",
+      "upstream 503s from ingress: no healthy upstream"
     ]
   }
 ]

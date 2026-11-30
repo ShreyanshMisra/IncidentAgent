@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { streamUrl } from "../api";
+import { openStream } from "../api";
 import { Markdown } from "./Markdown";
 
 /**
  * Streams the postmortem draft from the backend SSE endpoint and renders it as
- * live Markdown while the agent writes it. Mirrors AgentStream's idempotent
- * reconnect behaviour (the backend replays an in-flight run's events).
+ * live Markdown while the agent writes it. Mirrors AgentStream's reconnect
+ * behaviour (the backend resumes after Last-Event-ID; a replay from the start
+ * begins with a "start" event, which resets the draft).
  */
 export function PostmortemStream({ incidentId, onDone, onError }) {
   const [markdown, setMarkdown] = useState("");
@@ -14,15 +15,15 @@ export function PostmortemStream({ incidentId, onDone, onError }) {
   const doneRef = useRef(false);
 
   useEffect(() => {
-    const source = new EventSource(
-      streamUrl(`/incidents/${incidentId}/resolve/stream`),
-    );
+    doneRef.current = false;
+    const source = openStream(`/incidents/${incidentId}/resolve/stream`);
 
     source.onmessage = (message) => {
       const event = JSON.parse(message.data);
       switch (event.type) {
         case "start":
           setStarted(true);
+          setMarkdown("");
           break;
         case "text":
           setMarkdown((prev) => prev + event.text);
@@ -48,7 +49,7 @@ export function PostmortemStream({ incidentId, onDone, onError }) {
 
     source.onerror = () => {
       if (!doneRef.current && source.readyState === EventSource.CLOSED) {
-        onError("Stream connection lost");
+        onError("Couldn't start the postmortem (rate limit, auth, or server unavailable).");
       }
     };
 
@@ -57,10 +58,7 @@ export function PostmortemStream({ incidentId, onDone, onError }) {
   }, [incidentId]);
 
   useEffect(() => {
-    bodyRef.current?.scrollTo({
-      top: bodyRef.current.scrollHeight,
-      behavior: "smooth",
-    });
+    bodyRef.current?.scrollTo({ top: bodyRef.current.scrollHeight, behavior: "smooth" });
   }, [markdown]);
 
   return (
@@ -73,9 +71,7 @@ export function PostmortemStream({ incidentId, onDone, onError }) {
         {markdown ? (
           <Markdown source={markdown} />
         ) : (
-          <div className="agent-feed-waiting">
-            {started ? "writing…" : "connecting to agent…"}
-          </div>
+          <div className="agent-feed-waiting">{started ? "writing…" : "connecting to agent…"}</div>
         )}
       </div>
     </section>

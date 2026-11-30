@@ -9,7 +9,8 @@
     "requests_per_minute": 950,
     "unique_users_per_minute": 0,
     "conversion_rate": 0.0,
-    "average_order_value_usd": 86.5
+    "average_order_value_usd": 0.0,
+    "event_label": "partner webhook deliveries"
   },
   "broken-checkout": {
     "requests_per_minute": 240,
@@ -23,10 +24,17 @@
     "conversion_rate": 0.04,
     "average_order_value_usd": 42.0
   },
-  "search-service": {
-    "requests_per_minute": 5200,
-    "unique_users_per_minute": 1900,
-    "conversion_rate": 0.012,
-    "average_order_value_usd": 64.0
+  "shipping-quotes": {
+    "requests_per_minute": 620,
+    "unique_users_per_minute": 210,
+    "conversion_rate": 0.031,
+    "average_order_value_usd": 74.0,
+    "event_label": "shipping quote lookups"
+  },
+  "storefront-api": {
+    "requests_per_minute": 2110,
+    "unique_users_per_minute": 950,
+    "conversion_rate": 0.024,
+    "average_order_value_usd": 58.0
   }
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { streamUrl } from "../api";
+import { openStream } from "../api";
 import { Markdown } from "./Markdown";
 
 const TOOL_LABELS = {
@@ -23,6 +23,65 @@ function toolDetail(tool, input) {
   return null;
 }
 
+/** Apply one SSE event to the feed. Tool entries are keyed by tool_use id. */
+function reduce(entries, event) {
+  const next = [...entries];
+  const last = next[next.length - 1];
+  const byId = (id) => next.findIndex((e) => e.kind === "tool" && e.id === id);
+
+  switch (event.type) {
+    case "start":
+      // A (re)started stream replays from the beginning: start clean so a
+      // reconnect never duplicates entries.
+      return [{ kind: "meta", text: `Agent started (${event.model}) on ${event.incident}` }];
+    case "text":
+      if (last?.kind === "text") next[next.length - 1] = { ...last, text: last.text + event.text };
+      else next.push({ kind: "text", text: event.text });
+      return next;
+    case "notice":
+      next.push({ kind: "meta", text: event.text });
+      return next;
+    case "tool_call_started":
+      if (byId(event.id) < 0)
+        next.push({
+          kind: "tool",
+          id: event.id,
+          tool: event.tool,
+          label: TOOL_LABELS[event.tool] ?? event.tool,
+          detail: null,
+          summary: null,
+          state: "running",
+        });
+      return next;
+    case "tool_call": {
+      const i = byId(event.id);
+      if (i >= 0) next[i] = { ...next[i], detail: toolDetail(event.tool, event.input) };
+      return next;
+    }
+    case "tool_result": {
+      const i = byId(event.id);
+      if (i >= 0)
+        next[i] = { ...next[i], state: event.is_error ? "error" : "done", summary: event.summary };
+      return next;
+    }
+    case "diagnosis_rejected": {
+      const i = byId(event.id);
+      const summary = `rejected by grounding check: ${event.problems.join(" ")}`;
+      if (i >= 0) next[i] = { ...next[i], state: "error", summary };
+      return next;
+    }
+    case "diagnosis": {
+      const i = event.id ? byId(event.id) : -1;
+      const summary = event.fallback ? "no diagnosis submitted; stored a low-confidence placeholder" : "diagnosis ready";
+      if (i >= 0) next[i] = { ...next[i], state: "done", summary };
+      else next.push({ kind: "meta", text: summary });
+      return next;
+    }
+    default:
+      return entries;
+  }
+}
+
 /**
  * Live "agent at work" feed, driven by real events from the backend SSE
  * stream (which relays the Claude API response stream's tool calls).
@@ -33,90 +92,27 @@ export function AgentStream({ incidentId, onDone, onError }) {
   const doneRef = useRef(false);
 
   useEffect(() => {
-    const source = new EventSource(
-      streamUrl(`/incidents/${incidentId}/analyze/stream`),
-    );
+    doneRef.current = false;
+    const source = openStream(`/incidents/${incidentId}/analyze/stream`);
 
     source.onmessage = (message) => {
       const event = JSON.parse(message.data);
-      setEntries((prev) => {
-        const next = [...prev];
-        const last = next[next.length - 1];
-        switch (event.type) {
-          case "start":
-            next.push({
-              kind: "meta",
-              text: `Agent started (${event.model}) on ${event.incident}`,
-            });
-            break;
-          case "text":
-            if (last?.kind === "text") {
-              next[next.length - 1] = { ...last, text: last.text + event.text };
-            } else {
-              next.push({ kind: "text", text: event.text });
-            }
-            break;
-          case "tool_call_started":
-            next.push({
-              kind: "tool",
-              tool: event.tool,
-              label: TOOL_LABELS[event.tool] ?? event.tool,
-              detail: null,
-              summary: null,
-              state: "running",
-            });
-            break;
-          case "tool_call": {
-            const i = next.findLastIndex(
-              (e) => e.kind === "tool" && e.tool === event.tool && e.state === "running",
-            );
-            if (i >= 0)
-              next[i] = { ...next[i], detail: toolDetail(event.tool, event.input) };
-            break;
-          }
-          case "tool_result": {
-            const i = next.findLastIndex(
-              (e) => e.kind === "tool" && e.tool === event.tool && e.state === "running",
-            );
-            if (i >= 0)
-              next[i] = {
-                ...next[i],
-                state: event.is_error ? "error" : "done",
-                summary: event.summary,
-              };
-            break;
-          }
-          case "diagnosis": {
-            const i = next.findLastIndex(
-              (e) => e.kind === "tool" && e.tool === "submit_diagnosis",
-            );
-            if (i >= 0) next[i] = { ...next[i], state: "done", summary: "diagnosis ready" };
-            break;
-          }
-          case "done":
-            doneRef.current = true;
-            source.close();
-            onDone();
-            break;
-          case "error":
-            doneRef.current = true;
-            source.close();
-            onError(event.message);
-            break;
-          default:
-            break;
-        }
-        return next;
-      });
+      if (event.type === "done" || event.type === "error") {
+        doneRef.current = true;
+        source.close();
+        if (event.type === "done") onDone();
+        else onError(event.message);
+        return;
+      }
+      setEntries((prev) => reduce(prev, event));
     };
 
     source.onerror = () => {
-      if (!doneRef.current) {
-        // EventSource auto-reconnects; the backend replays the run's events,
-        // so transient drops self-heal. Only surface terminal failures.
-        if (source.readyState === EventSource.CLOSED) {
-          onError("Stream connection lost");
-        }
+      // EventSource auto-reconnects with Last-Event-ID and the backend resumes
+      // after it, so transient drops self-heal. Only surface terminal failures
+      // (e.g. a 429 rate limit or 401, which close the stream).
+      if (!doneRef.current && source.readyState === EventSource.CLOSED) {
+        onError("Couldn't start the agent (rate limit, auth, or server unavailable).");
       }
     };
 
@@ -135,28 +131,20 @@ export function AgentStream({ incidentId, onDone, onError }) {
         Agent is investigating · live
       </div>
       <div className="agent-feed" ref={feedRef}>
-        {entries.length === 0 && (
-          <div className="agent-feed-waiting">connecting to agent…</div>
-        )}
+        {entries.length === 0 && <div className="agent-feed-waiting">connecting to agent…</div>}
         {entries.map((entry, i) => {
+          const key = entry.id ?? `${entry.kind}-${i}`;
           if (entry.kind === "meta")
             return (
-              <div key={i} className="feed-meta">
+              <div key={key} className="feed-meta">
                 {entry.text}
               </div>
             );
-          if (entry.kind === "text")
-            return <Markdown key={i} source={entry.text} className="feed-text" />;
+          if (entry.kind === "text") return <Markdown key={key} source={entry.text} className="feed-text" />;
           return (
-            <div key={i} className={`feed-tool feed-tool-${entry.state}`}>
+            <div key={key} className={`feed-tool feed-tool-${entry.state}`}>
               <span className="agent-step-icon">
-                {entry.state === "running" ? (
-                  <span className="spinner" />
-                ) : entry.state === "error" ? (
-                  "✕"
-                ) : (
-                  "✓"
-                )}
+                {entry.state === "running" ? <span className="spinner" /> : entry.state === "error" ? "✕" : "✓"}
               </span>
               <div className="feed-tool-body">
                 <div className="feed-tool-label">

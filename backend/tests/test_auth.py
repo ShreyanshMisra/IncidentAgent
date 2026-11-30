@@ -35,10 +35,37 @@ def test_protected_endpoint_accepts_header(passcode):
         assert r.status_code == 200
 
 
-def test_protected_endpoint_accepts_query_param(passcode):
-    # EventSource can't set headers, so the query-param path must also work.
+def test_query_param_passcode_no_longer_accepted(passcode):
+    # Passcodes in URLs leak into logs and history; only header/cookie work.
     with TestClient(app) as c:
-        assert c.post(f"/api/demo/reset?passcode={passcode}").status_code == 200
+        assert c.post(f"/api/demo/reset?passcode={passcode}").status_code == 401
+
+
+def test_auth_exchanges_passcode_for_httponly_cookie(passcode):
+    with TestClient(app) as c:
+        r = c.post("/api/demo/auth", headers={"X-Demo-Passcode": passcode})
+        assert r.status_code == 200
+        cookie = r.headers["set-cookie"]
+        assert "ia_session=" in cookie and "HttpOnly" in cookie
+        # The cookie alone now authorizes protected endpoints...
+        assert c.post("/api/demo/reset").status_code == 200
+        # ...and a bare /demo/auth reports the session as valid.
+        assert c.post("/api/demo/auth").status_code == 200
+
+
+def test_tampered_session_cookie_rejected(passcode):
+    with TestClient(app) as c:
+        c.cookies.set("ia_session", "9999999999.deadbeef", path="/api")
+        assert c.post("/api/demo/reset").status_code == 401
+        assert c.post("/api/demo/auth").status_code == 401
+
+
+def test_expired_session_cookie_rejected(passcode):
+    from app.main import _session_signature
+
+    with TestClient(app) as c:
+        c.cookies.set("ia_session", f"1000.{_session_signature(1000)}", path="/api")
+        assert c.post("/api/demo/reset").status_code == 401
 
 
 def test_wrong_passcode_rejected(passcode):

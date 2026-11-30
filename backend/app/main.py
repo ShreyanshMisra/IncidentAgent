@@ -3,41 +3,40 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import logging
 import os
+import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
-import json
-from datetime import datetime, timezone
-
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request
-from fastapi.concurrency import run_in_threadpool
+from fastapi import APIRouter, Cookie, Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import (
-    FileResponse,
-    JSONResponse,
-    PlainTextResponse,
-    StreamingResponse,
-)
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from .agent import analyze_incident, generate_postmortem
 from .config import settings
 from .db import SessionLocal, get_db, init_db
 from .models import Incident
+from .ratelimit import check_mutation_allowed, check_run_allowed
 from .seed import seed_incidents
 from .streams import (
+    StreamRun,
+    any_run_active,
     get_or_start_postmortem_run,
     get_or_start_run,
     is_analysis_running,
     is_postmortem_running,
 )
-from .tools import DEMO_DATA_DIR
+from .timeutil import parse_ts
+from .tools import DEMO_DATA_DIR, fixture_repos, known_services
 
 logging.basicConfig(level=logging.INFO)
+
+SESSION_COOKIE = "ia_session"
 
 
 @asynccontextmanager
@@ -49,37 +48,73 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title=settings.app_name, version="0.2.0", lifespan=lifespan)
+# The interactive docs and schema are handy locally but just advertise the
+# attack surface on the public demo.
+_docs = {} if not settings.is_production else {
+    "docs_url": None,
+    "redoc_url": None,
+    "openapi_url": None,
+}
+app = FastAPI(title=settings.app_name, version="0.3.0", lifespan=lifespan, **_docs)
 
-# The Vite dev server runs on :5173 during local development.
+# The Vite dev server runs on :5173 during local development. Credentials are
+# allowed so the session cookie works across the two local ports.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
+# --- demo passcode → session cookie ---------------------------------------
+
+def _session_signature(expires: int) -> str:
+    return hmac.new(
+        settings.demo_passcode.encode(), f"ia-session:{expires}".encode(), hashlib.sha256
+    ).hexdigest()
+
+
+def _issue_session_token() -> tuple[str, int]:
+    max_age = settings.demo_session_hours * 3600
+    expires = int(time.time()) + max_age
+    return f"{expires}.{_session_signature(expires)}", max_age
+
+
+def _valid_session(token: str | None) -> bool:
+    if not token or "." not in token:
+        return False
+    expires_str, _, signature = token.partition(".")
+    try:
+        expires = int(expires_str)
+    except ValueError:
+        return False
+    if expires < time.time():
+        return False
+    return hmac.compare_digest(signature, _session_signature(expires))
+
+
+def _passcode_ok(provided: str | None) -> bool:
+    return bool(provided) and hmac.compare_digest(provided, settings.demo_passcode)
+
+
 def require_passcode(
     x_demo_passcode: str | None = Header(default=None),
-    passcode: str | None = Query(default=None),
+    ia_session: str | None = Cookie(default=None),
 ) -> None:
-    """Gate the money-spending / mutating endpoints behind a shared passcode.
+    """Gate the money-spending / mutating endpoints behind the demo passcode.
 
-    Accepts the passcode via the X-Demo-Passcode header (fetch calls) or a
-    ?passcode= query param (EventSource can't set headers). When
-    settings.demo_passcode is empty the gate is disabled — the right default
-    for local development.
+    Accepts the passcode in the X-Demo-Passcode header, or the HttpOnly session
+    cookie issued by POST /api/demo/auth (which is what the browser uses —
+    EventSource sends cookies, so the passcode never has to ride in a URL).
+    Disabled when DEMO_PASSCODE is empty (local development).
     """
-    expected = settings.demo_passcode
-    if not expected:
+    if not settings.demo_passcode:
         return
-    provided = x_demo_passcode or passcode
-    if not provided or not hmac.compare_digest(provided, expected):
-        raise HTTPException(status_code=401, detail="Invalid or missing demo passcode")
+    if _passcode_ok(x_demo_passcode) or _valid_session(ia_session):
+        return
+    raise HTTPException(status_code=401, detail="Invalid or missing demo passcode")
 
 
 # All API endpoints live under /api so their paths never collide with the SPA's
@@ -90,7 +125,7 @@ api = APIRouter()
 
 @api.get("/health")
 def health() -> dict:
-    """Liveness probe used by the frontend and for smoke tests."""
+    """Liveness probe used by Render, the frontend, and smoke tests."""
     return {
         "status": "ok",
         "app": settings.app_name,
@@ -98,13 +133,41 @@ def health() -> dict:
         "model": settings.anthropic_model,
         "anthropic_configured": bool(settings.anthropic_api_key),
         "passcode_required": bool(settings.demo_passcode),
+        "limits": {
+            "runs_per_ip_per_hour": settings.runs_per_ip_per_hour,
+            "runs_per_day": settings.runs_per_day,
+        },
     }
 
 
-@api.post("/demo/auth", dependencies=[Depends(require_passcode)])
-def demo_auth() -> dict:
-    """Validate a passcode (used by the frontend gate). 401 if it doesn't match."""
-    return {"ok": True}
+@api.post("/demo/auth")
+def demo_auth(
+    response: Response,
+    x_demo_passcode: str | None = Header(default=None),
+    ia_session: str | None = Cookie(default=None),
+) -> dict:
+    """Exchange the passcode for a short-lived HttpOnly session cookie.
+
+    Called with the X-Demo-Passcode header from the passcode form, or with no
+    header to check whether the browser already holds a valid session.
+    """
+    if not settings.demo_passcode:
+        return {"ok": True}
+    if _passcode_ok(x_demo_passcode):
+        token, max_age = _issue_session_token()
+        response.set_cookie(
+            SESSION_COOKIE,
+            token,
+            max_age=max_age,
+            httponly=True,
+            secure=settings.is_production,
+            samesite="lax",
+            path="/api",
+        )
+        return {"ok": True}
+    if _valid_session(ia_session):
+        return {"ok": True}
+    raise HTTPException(status_code=401, detail="Invalid or missing demo passcode")
 
 
 class IncidentCreate(BaseModel):
@@ -113,11 +176,11 @@ class IncidentCreate(BaseModel):
     template: str | None = Field(
         default=None, description="external_id of a demo-data template incident"
     )
-    service: str | None = None
-    repo: str | None = None
-    alert: str | None = None
-    severity: str = "SEV2"
-    signals: list[str] = []
+    service: str | None = Field(default=None, max_length=128)
+    repo: str | None = Field(default=None, max_length=256)
+    alert: str | None = Field(default=None, max_length=2000)
+    severity: str = Field(default="SEV2", pattern=r"^SEV[1-4]$")
+    signals: list[str] = Field(default_factory=list, max_length=20)
 
 
 def _load_templates() -> list[dict]:
@@ -140,7 +203,22 @@ def list_templates() -> list[dict]:
     return _load_templates()
 
 
-@api.post("/incidents", status_code=201, dependencies=[Depends(require_passcode)])
+@api.get("/services")
+def list_services() -> dict:
+    """What the simulated environment knows about, for the custom-incident form.
+
+    Services with metrics/traffic fixtures give the agent full evidence; repos
+    listed here are served from fixtures, and any other owner/repo is read
+    live from the GitHub API.
+    """
+    return {"services": known_services(), "fixture_repos": fixture_repos()}
+
+
+@api.post(
+    "/incidents",
+    status_code=201,
+    dependencies=[Depends(require_passcode), Depends(check_mutation_allowed)],
+)
 def create_incident(body: IncidentCreate, db: Session = Depends(get_db)) -> dict:
     """Fire a new simulated incident (from a template, or custom fields)."""
     if body.template:
@@ -157,9 +235,7 @@ def create_incident(body: IncidentCreate, db: Session = Depends(get_db)) -> dict
             severity=template["severity"],
             # Keep the fixture detection time: the demo commits/metrics are
             # anchored to it, so the agent's time correlation stays realistic.
-            detected_at=datetime.fromisoformat(
-                template["detected_at"].replace("Z", "+00:00")
-            ).replace(tzinfo=None),
+            detected_at=parse_ts(template["detected_at"]).replace(tzinfo=None),
             signals_json=json.dumps(template["signals"]),
         )
     else:
@@ -168,14 +244,14 @@ def create_incident(body: IncidentCreate, db: Session = Depends(get_db)) -> dict
                 status_code=422,
                 detail="Provide either 'template' or service+repo+alert",
             )
-        base = f"INC-{datetime.now(timezone.utc):%Y-%m%d}"
+        base = f"INC-{datetime.now(UTC):%Y-%m%d}"
         incident = Incident(
             external_id=_unique_external_id(db, base),
             service=body.service,
             repo=body.repo,
             alert=body.alert,
             severity=body.severity,
-            detected_at=datetime.now(timezone.utc).replace(tzinfo=None),
+            detected_at=datetime.now(UTC).replace(tzinfo=None),
             signals_json=json.dumps(body.signals),
         )
     db.add(incident)
@@ -184,13 +260,21 @@ def create_incident(body: IncidentCreate, db: Session = Depends(get_db)) -> dict
     return incident.to_dict()
 
 
-@api.post("/demo/reset", dependencies=[Depends(require_passcode)])
+@api.post(
+    "/demo/reset",
+    dependencies=[Depends(require_passcode), Depends(check_mutation_allowed)],
+)
 def reset_demo(db: Session = Depends(get_db)) -> dict:
     """Wipe all incidents and re-seed the pristine fixtures.
 
-    Handy for repeat demos: clears triggered/diagnosed/resolved incidents (and
-    the duplicate INC-…-2, -3 rows that accumulate) back to the two seed rows.
+    Refused with 409 while an agent run is in flight: its worker would
+    otherwise write a diagnosis for a row that no longer exists.
     """
+    if any_run_active():
+        raise HTTPException(
+            status_code=409,
+            detail="An agent run is in progress; reset once it finishes.",
+        )
     deleted = db.query(Incident).delete()
     db.commit()
     added = seed_incidents(db)
@@ -216,60 +300,61 @@ def list_incidents(db: Session = Depends(get_db)) -> list[dict]:
     return [_with_run_flags(row.to_dict(), row.id) for row in rows]
 
 
-@api.get("/incidents/{incident_id}")
-def get_incident(incident_id: int, db: Session = Depends(get_db)) -> dict:
+def _get_incident_or_404(db: Session, incident_id: int) -> Incident:
     incident = db.get(Incident, incident_id)
     if incident is None:
         raise HTTPException(status_code=404, detail="Incident not found")
+    return incident
+
+
+@api.get("/incidents/{incident_id}")
+def get_incident(incident_id: int, db: Session = Depends(get_db)) -> dict:
+    incident = _get_incident_or_404(db, incident_id)
     return _with_run_flags(incident.to_dict(), incident.id)
 
 
-@api.post("/incidents/{incident_id}/analyze", dependencies=[Depends(require_passcode)])
-async def analyze(incident_id: int, db: Session = Depends(get_db)) -> dict:
-    """Run the agent's tool-use loop and return the structured diagnosis."""
+@api.get("/incidents/{incident_id}/evidence")
+def get_evidence(incident_id: int, db: Session = Depends(get_db)) -> dict:
+    """The persisted tool trace behind the diagnosis (raw tool outputs etc.)."""
+    incident = _get_incident_or_404(db, incident_id)
+    if incident.evidence is None:
+        raise HTTPException(status_code=404, detail="No evidence yet; analyze the incident first")
+    return incident.evidence
+
+
+def _require_model() -> None:
     if not settings.anthropic_api_key:
         raise HTTPException(
             status_code=503,
             detail="ANTHROPIC_API_KEY is not configured (set it in .env)",
         )
+
+
+def _last_event_id(request: Request) -> int | None:
+    raw = request.headers.get("last-event-id")
     try:
-        # The Anthropic call is blocking; keep the event loop free.
-        diagnosis = await run_in_threadpool(analyze_incident, incident_id, db)
-    except LookupError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-    return {"incident_id": incident_id, "status": "diagnosed", "diagnosis": diagnosis}
+        return int(raw) if raw is not None else None
+    except ValueError:
+        return None
 
 
-@api.get(
-    "/incidents/{incident_id}/analyze/stream",
-    dependencies=[Depends(require_passcode)],
-)
-def analyze_stream(incident_id: int, db: Session = Depends(get_db)):
-    """SSE stream of the agent's real tool-call events while it analyzes.
+def _sse_response(run: StreamRun | None, after: int) -> StreamingResponse:
+    """Stream a run's events as SSE with ids, so reconnects can resume.
 
-    Idempotent: if an analysis is already running for this incident, the
-    connection attaches to it (replaying earlier events) instead of starting
-    a second Claude loop.
+    `run=None` means "a reconnect for a run that already finished": tell the
+    client it's done (it reloads the incident) instead of starting a new run.
     """
-    incident = db.get(Incident, incident_id)
-    if incident is None:
-        raise HTTPException(status_code=404, detail="Incident not found")
-    if not settings.anthropic_api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="ANTHROPIC_API_KEY is not configured (set it in .env)",
-        )
-
-    run = get_or_start_run(incident_id)
 
     def event_source():
-        for event in run.subscribe():
-            if event is None:
+        if run is None:
+            yield f"data: {json.dumps({'type': 'done'})}\n\n"
+            return
+        for item in run.subscribe(after=after):
+            if item is None:
                 yield ": ping\n\n"  # heartbeat comment
             else:
-                yield f"data: {json.dumps(event)}\n\n"
+                event_id, event = item
+                yield f"id: {event_id}\ndata: {json.dumps(event)}\n\n"
 
     return StreamingResponse(
         event_source(),
@@ -282,6 +367,69 @@ def analyze_stream(incident_id: int, db: Session = Depends(get_db)):
     )
 
 
+@api.get("/incidents/{incident_id}/analyze/stream", dependencies=[Depends(require_passcode)])
+def analyze_stream(incident_id: int, request: Request, db: Session = Depends(get_db)):
+    """SSE stream of the agent's real tool-call events while it analyzes.
+
+    Idempotent: if an analysis is already running for this incident, the
+    connection attaches to it instead of starting a second Claude loop. A
+    reconnect carrying Last-Event-ID resumes after that event. Starting a new
+    run is rate-limited (per client and globally); attaching is free.
+    """
+    _get_incident_or_404(db, incident_id)
+    _require_model()
+    last_id = _last_event_id(request)
+    if last_id is not None and not is_analysis_running(incident_id):
+        return _sse_response(None, -1)
+    run = get_or_start_run(incident_id, before_start=lambda: check_run_allowed(request))
+    return _sse_response(run, last_id if last_id is not None else -1)
+
+
+@api.get("/incidents/{incident_id}/resolve/stream", dependencies=[Depends(require_passcode)])
+def resolve_stream(incident_id: int, request: Request, db: Session = Depends(get_db)):
+    """SSE stream of the postmortem draft as the agent writes it.
+
+    Idempotent like the analyze stream. The incident is marked resolved when
+    the draft completes.
+    """
+    incident = _get_incident_or_404(db, incident_id)
+    if incident.diagnosis is None:
+        raise HTTPException(
+            status_code=409, detail="Incident has no diagnosis yet; analyze it first"
+        )
+    _require_model()
+    last_id = _last_event_id(request)
+    if last_id is not None and not is_postmortem_running(incident_id):
+        return _sse_response(None, -1)
+    run = get_or_start_postmortem_run(
+        incident_id, before_start=lambda: check_run_allowed(request)
+    )
+    return _sse_response(run, last_id if last_id is not None else -1)
+
+
+@api.get("/incidents/{incident_id}/postmortem", response_class=PlainTextResponse)
+def get_postmortem(incident_id: int, db: Session = Depends(get_db)) -> str:
+    """Return the raw postmortem markdown."""
+    incident = _get_incident_or_404(db, incident_id)
+    if incident.postmortem_markdown is None:
+        raise HTTPException(
+            status_code=404,
+            detail="No postmortem yet; resolve the incident first",
+        )
+    return incident.postmortem_markdown
+
+
+# --- webhooks ---------------------------------------------------------------
+
+def _require_webhook_secret(secret: str, name: str) -> None:
+    """In production an unsigned webhook would let anyone create incidents."""
+    if settings.is_production and not secret:
+        raise HTTPException(
+            status_code=503,
+            detail=f"{name} is not configured; this webhook is disabled.",
+        )
+
+
 @api.post("/webhooks/sentry", status_code=201)
 async def sentry_webhook(request: Request, db: Session = Depends(get_db)) -> dict:
     """Turn a Sentry issue-alert webhook into an incident.
@@ -291,8 +439,10 @@ async def sentry_webhook(request: Request, db: Session = Depends(get_db)) -> dic
     defensively — Sentry payloads vary by integration type.
 
     When SENTRY_CLIENT_SECRET is configured, the request must carry a valid
-    HMAC-SHA256 signature (sentry-hook-signature) over the raw body.
+    HMAC-SHA256 signature (sentry-hook-signature) over the raw body. In
+    production the secret is mandatory.
     """
+    _require_webhook_secret(settings.sentry_client_secret, "SENTRY_CLIENT_SECRET")
     raw = await request.body()
     if settings.sentry_client_secret:
         signature = request.headers.get("sentry-hook-signature", "")
@@ -313,12 +463,7 @@ async def sentry_webhook(request: Request, db: Session = Depends(get_db)) -> dic
     event = payload.get("event") or data.get("event") or {}
     issue = data.get("issue") or {}
 
-    title = (
-        event.get("title")
-        or issue.get("title")
-        or payload.get("message")
-        or "Sentry error"
-    )
+    title = event.get("title") or issue.get("title") or payload.get("message") or "Sentry error"
     culprit = event.get("culprit") or issue.get("culprit") or payload.get("culprit")
     url = payload.get("url") or event.get("web_url") or issue.get("web_url")
     issue_project = issue.get("project")
@@ -347,12 +492,12 @@ async def sentry_webhook(request: Request, db: Session = Depends(get_db)) -> dic
     if url:
         signals.append(f"sentry: {url}")
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     incident = Incident(
         external_id=_unique_external_id(db, f"SENTRY-{now:%Y%m%d-%H%M%S}"),
         service=settings.sentry_service or project or "unknown-service",
         repo=settings.sentry_repo,
-        alert=title,
+        alert=str(title)[:2000],
         severity="SEV2",
         detected_at=now.replace(tzinfo=None),
         signals_json=json.dumps(signals),
@@ -375,8 +520,9 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
 
     GitHub sends a `ping` event when the webhook is added; other event types are
     ignored. When GITHUB_WEBHOOK_SECRET is set, the X-Hub-Signature-256 HMAC is
-    required.
+    required; in production the secret is mandatory.
     """
+    _require_webhook_secret(settings.github_webhook_secret, "GITHUB_WEBHOOK_SECRET")
     raw = await request.body()
     if settings.github_webhook_secret:
         signature = request.headers.get("x-hub-signature-256", "")
@@ -410,7 +556,7 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
     if ref != f"refs/heads/{default_branch}":
         return JSONResponse({"ignored": f"push to {ref} (not the default branch)"})
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     signals = [
         "error_rate_pct climbing above baseline on the checkout path",
         "p95 latency elevated for /checkout",
@@ -434,113 +580,35 @@ async def github_webhook(request: Request, db: Session = Depends(get_db)):
     return JSONResponse(incident.to_dict(), status_code=201)
 
 
-@api.post("/incidents/{incident_id}/resolve", dependencies=[Depends(require_passcode)])
-async def resolve(incident_id: int, db: Session = Depends(get_db)) -> dict:
-    """Auto-draft the postmortem, then mark the incident resolved.
-
-    The incident is only marked resolved once the draft succeeds — a failed
-    draft leaves it 'diagnosed' so the action can be retried cleanly.
-    """
-    incident = db.get(Incident, incident_id)
-    if incident is None:
-        raise HTTPException(status_code=404, detail="Incident not found")
-    if incident.diagnosis is None:
-        raise HTTPException(
-            status_code=409,
-            detail="Incident has no diagnosis yet; POST /analyze first",
-        )
-    if not settings.anthropic_api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="ANTHROPIC_API_KEY is not configured (set it in .env)",
-        )
-
-    try:
-        # The Anthropic call is blocking; keep the event loop free.
-        await run_in_threadpool(generate_postmortem, incident_id, db)
-    except RuntimeError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-    db.refresh(incident)
-    return incident.to_dict()
-
-
-@api.get(
-    "/incidents/{incident_id}/resolve/stream",
-    dependencies=[Depends(require_passcode)],
-)
-def resolve_stream(incident_id: int, db: Session = Depends(get_db)):
-    """SSE stream of the postmortem draft as the agent writes it.
-
-    Idempotent like the analyze stream: a duplicate connection attaches to the
-    in-flight run and replays its events rather than starting a second draft.
-    The incident is marked resolved when the draft completes.
-    """
-    incident = db.get(Incident, incident_id)
-    if incident is None:
-        raise HTTPException(status_code=404, detail="Incident not found")
-    if incident.diagnosis is None:
-        raise HTTPException(
-            status_code=409,
-            detail="Incident has no diagnosis yet; analyze it first",
-        )
-    if not settings.anthropic_api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="ANTHROPIC_API_KEY is not configured (set it in .env)",
-        )
-
-    run = get_or_start_postmortem_run(incident_id)
-
-    def event_source():
-        for event in run.subscribe():
-            if event is None:
-                yield ": ping\n\n"  # heartbeat comment
-            else:
-                yield f"data: {json.dumps(event)}\n\n"
-
-    return StreamingResponse(
-        event_source(),
-        media_type="text/event-stream",
-        headers={
-            "Cache-Control": "no-cache",
-            "Connection": "keep-alive",
-            "X-Accel-Buffering": "no",
-        },
-    )
-
-
-@api.get("/incidents/{incident_id}/postmortem", response_class=PlainTextResponse)
-def get_postmortem(incident_id: int, db: Session = Depends(get_db)) -> str:
-    """Return the raw postmortem markdown."""
-    incident = db.get(Incident, incident_id)
-    if incident is None:
-        raise HTTPException(status_code=404, detail="Incident not found")
-    if incident.postmortem_markdown is None:
-        raise HTTPException(
-            status_code=404,
-            detail="No postmortem yet; resolve the incident first",
-        )
-    return incident.postmortem_markdown
-
-
 app.include_router(api, prefix="/api")
 
 
 # --- Static frontend (production single-container deploy) -------------------
 # When the built frontend is present (the Docker build copies it in), serve it
 # from the same origin as the API — one URL, no CORS. In local dev the folder
-# is absent and the Vite dev server serves the UI instead, so the API keeps a
-# small JSON root for its own health/docs discovery.
+# is absent and the Vite dev server serves the UI instead.
 _STATIC_DIR = Path(
     os.environ.get("FRONTEND_DIST_DIR")
     or (Path(__file__).resolve().parents[1] / "static")
-)
+).resolve()
+
+
+def _static_file(full_path: str) -> Path | None:
+    """Resolve a request path to a file inside _STATIC_DIR, or None.
+
+    Resolving first and then checking containment blocks `..` segments,
+    encoded traversal, and symlinks that point outside the build directory.
+    """
+    if not full_path:
+        return None
+    candidate = (_STATIC_DIR / full_path).resolve()
+    if not candidate.is_relative_to(_STATIC_DIR) or not candidate.is_file():
+        return None
+    return candidate
+
 
 if _STATIC_DIR.is_dir():
-    app.mount(
-        "/assets", StaticFiles(directory=_STATIC_DIR / "assets"), name="assets"
-    )
+    app.mount("/assets", StaticFiles(directory=_STATIC_DIR / "assets"), name="assets")
 
     @app.get("/{full_path:path}", include_in_schema=False)
     def spa(full_path: str):
@@ -548,13 +616,12 @@ if _STATIC_DIR.is_dir():
 
         Registered last, so it only catches paths no API route claimed.
         """
-        candidate = _STATIC_DIR / full_path
-        if full_path and candidate.is_file():
-            return FileResponse(candidate)
-        return FileResponse(_STATIC_DIR / "index.html")
+        if full_path.startswith("api/"):
+            raise HTTPException(status_code=404, detail="Not found")
+        return FileResponse(_static_file(full_path) or (_STATIC_DIR / "index.html"))
 
 else:
 
     @app.get("/", include_in_schema=False)
     def root() -> dict:
-        return {"message": f"{settings.app_name} backend. See /api/health and /docs."}
+        return {"message": f"{settings.app_name} backend. See /api/health."}

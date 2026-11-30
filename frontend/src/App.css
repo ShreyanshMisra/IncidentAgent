@@ -1292,3 +1292,500 @@ h1 {
     grid-template-columns: 1fr;
   }
 }
+
+/* ============ cold-start screen ============ */
+
+.waking {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  max-width: 380px;
+  text-align: center;
+  opacity: 0.5;
+  transition: opacity 0.3s ease;
+}
+
+.waking-visible {
+  opacity: 1;
+}
+
+.waking h1 {
+  margin: 4px 0 0;
+  font-size: 20px;
+  color: var(--text);
+}
+
+.waking-mark {
+  width: 36px;
+  height: 36px;
+}
+
+.waking-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 6px 0 0;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--text);
+}
+
+/* ============ form hints ============ */
+
+.field-hint {
+  display: block;
+  margin-top: 6px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+/* ============ evidence panel ============ */
+
+.evidence-block {
+  margin-top: 22px;
+}
+
+.evidence-block:first-of-type {
+  margin-top: 8px;
+}
+
+.evidence-note {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.evidence-precomputed {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--blue-soft);
+  border: 1px solid var(--blue-border);
+  border-radius: 8px;
+  color: var(--body);
+}
+
+.evidence-warn {
+  padding: 10px 12px;
+  background: var(--amber-soft);
+  border: 1px solid var(--amber-border);
+  border-radius: 8px;
+  color: var(--amber);
+}
+
+.run-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+
+.run-stats div {
+  background: var(--raised);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.run-stats dt {
+  font-size: 11px;
+  color: var(--faint);
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.run-stats dd {
+  margin: 2px 0 0;
+  font-family: var(--mono);
+  font-size: 13px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.metrics-chart {
+  margin: 0;
+}
+
+.metrics-chart svg {
+  width: 100%;
+  height: auto;
+  display: block;
+}
+
+.chart-grid {
+  stroke: var(--border);
+  stroke-width: 1;
+}
+
+.chart-baseline {
+  stroke: var(--green-strong);
+  stroke-dasharray: 3 4;
+  stroke-width: 1;
+}
+
+.chart-axis {
+  font-family: var(--mono);
+  font-size: 10px;
+  fill: var(--faint);
+}
+
+.chart-area {
+  fill: var(--red-soft);
+}
+
+.chart-line {
+  fill: none;
+  stroke: var(--red);
+  stroke-width: 2;
+  stroke-linejoin: round;
+}
+
+.chart-dot {
+  fill: var(--surface);
+  stroke: var(--red);
+  stroke-width: 1.5;
+}
+
+.chart-onset line,
+.chart-deploy line {
+  stroke-width: 1.5;
+  stroke-dasharray: 4 3;
+}
+
+.chart-onset line {
+  stroke: var(--amber);
+}
+
+.chart-deploy line {
+  stroke: var(--accent);
+}
+
+.chart-onset text,
+.chart-deploy text {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.chart-onset text {
+  fill: var(--amber);
+}
+
+.chart-deploy text {
+  fill: var(--accent-text);
+}
+
+.metrics-chart figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.legend::before {
+  content: "";
+  display: inline-block;
+  width: 14px;
+  height: 0;
+  margin-right: 6px;
+  vertical-align: middle;
+  border-top: 2px solid var(--faint);
+}
+
+.legend-line::before {
+  border-top-color: var(--red);
+}
+
+.legend-baseline::before {
+  border-top: 1.5px dashed var(--green-strong);
+}
+
+.legend-onset::before {
+  border-top: 2px dashed var(--amber);
+}
+
+.legend-deploy::before {
+  border-top: 2px dashed var(--accent);
+}
+
+.commits-table {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.commit-row + .commit-row {
+  border-top: 1px solid var(--border);
+}
+
+.commit-row summary {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 9px 12px;
+  cursor: pointer;
+  font-size: 13.5px;
+  list-style: none;
+}
+
+.commit-row summary::-webkit-details-marker {
+  display: none;
+}
+
+.commit-row summary:hover {
+  background: var(--raised);
+}
+
+.commit-culprit summary {
+  background: var(--accent-soft);
+}
+
+.commit-hash {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--accent-text);
+}
+
+.commit-time {
+  font-family: var(--mono);
+  font-size: 12px;
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.commit-msg {
+  flex: 1;
+  min-width: 0;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commit-files {
+  padding: 4px 12px 8px;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+
+.diff {
+  margin: 0;
+  padding: 10px 12px;
+  background: #0d1117;
+  color: #c9d1d9;
+  font-family: var(--mono);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-x: auto;
+}
+
+.diff-add {
+  color: #7ee787;
+}
+
+.diff-del {
+  color: #ff7b72;
+}
+
+.diff-hunk {
+  color: #79c0ff;
+}
+
+.trace-badge {
+  font-family: var(--mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--red-soft);
+  color: var(--red);
+  border: 1px solid var(--red-border);
+  flex-shrink: 0;
+}
+
+.badge-culprit {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border-color: var(--accent-border);
+}
+
+.evidence-precomputed .trace-badge {
+  background: var(--blue-soft);
+  color: var(--blue);
+  border-color: var(--blue-border);
+}
+
+.runbook-hits {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.runbook-hit {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  padding: 3px 9px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  color: var(--body);
+}
+
+.runbook-hit small {
+  color: var(--faint);
+}
+
+.runbook-hit-cited {
+  background: var(--purple-soft);
+  border-color: var(--purple-border);
+  color: var(--purple);
+}
+
+.evidence-details {
+  margin-top: 10px;
+}
+
+.evidence-details summary {
+  cursor: pointer;
+  font-size: 13px;
+  color: var(--accent-text);
+}
+
+.runbook-body {
+  margin-top: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fcfcfd;
+  font-size: 13px;
+}
+
+.impact-math {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.impact-math li {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.impact-math span {
+  color: var(--muted);
+}
+
+.impact-math code {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.rejection {
+  font-size: 13px;
+  padding: 10px 12px;
+  border: 1px solid var(--amber-border);
+  background: var(--amber-soft);
+  border-radius: 8px;
+  color: var(--body);
+}
+
+.rejection + .rejection {
+  margin-top: 8px;
+}
+
+.rejection ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+}
+
+.tool-trace {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.tool-trace li + li {
+  border-top: 1px solid var(--border);
+}
+
+.tool-trace summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.tool-trace summary code {
+  font-family: var(--mono);
+  color: var(--text);
+}
+
+.trace-input {
+  flex: 1;
+  min-width: 0;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.trace-ms {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--faint);
+}
+
+.tool-trace pre {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  background: var(--raised);
+  border-top: 1px solid var(--border);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.diagnosis-grid > * {
+  min-width: 0;
+}
+
+.diagnosis-item code {
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .diagnosis-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .impact-math li {
+    grid-template-columns: 1fr;
+    gap: 2px;
+  }
+
+  .commit-time {
+    display: none;
+  }
+}

@@ -12,15 +12,21 @@ RUN npm run build
 
 # --- Stage 2: Python backend runtime (serves the API + the built frontend) ---
 FROM python:3.11-slim AS runtime
+COPY --from=ghcr.io/astral-sh/uv:0.13.7 /uv /usr/local/bin/uv
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH="/opt/venv/bin:$PATH" \
     PORT=8000
 
 WORKDIR /app
 
-# Install backend deps first for better layer caching.
-COPY backend/requirements.txt backend/requirements.txt
-RUN pip install --no-cache-dir -r backend/requirements.txt
+# Install locked backend deps first for better layer caching. pyproject.toml +
+# uv.lock are the single source of truth (no hand-mirrored requirements.txt).
+COPY backend/pyproject.toml backend/uv.lock backend/
+RUN cd backend && uv sync --frozen --no-dev --no-install-project
 
 # Keep the repo layout: tools.py resolves demo-data/ and runbooks/ relative to
 # the repo root (parents[2] of backend/app/tools.py == /app).

@@ -1,71 +1,202 @@
 {
   "acme/checkout-service": [
     {
+      "hash": "7d1e0f3",
+      "author": "sam.oduya@acme.example",
+      "timestamp": "2026-07-07T14:02:00Z",
+      "message": "Lower checkout_confirm log sampling to 10%",
+      "files_changed": [
+        "config/logging.yaml"
+      ],
+      "patch": "diff --git a/config/logging.yaml b/config/logging.yaml\n--- a/config/logging.yaml\n+++ b/config/logging.yaml\n@@ -12,7 +12,7 @@ loggers:\n   checkout.confirm:\n     level: INFO\n-    sample_rate: 1.0\n+    sample_rate: 0.1\n     handlers: [json]\n"
+    },
+    {
       "hash": "a1b2c3d",
       "author": "priya.nair@acme.example",
       "timestamp": "2026-07-07T13:58:00Z",
       "message": "Refactor payment auth to reuse HTTP client (drop per-request timeout)",
-      "files_changed": ["src/payments/auth_client.py", "src/payments/pool.py"]
+      "files_changed": [
+        "src/payments/auth_client.py",
+        "src/payments/pool.py"
+      ],
+      "patch": "diff --git a/src/payments/auth_client.py b/src/payments/auth_client.py\n--- a/src/payments/auth_client.py\n+++ b/src/payments/auth_client.py\n@@ -1,22 +1,19 @@\n import httpx\n\n-from .config import GATEWAY_URL, GATEWAY_TIMEOUT_S\n+from .config import GATEWAY_URL\n+from .pool import shared_client\n\n\n def authorize(order, db_session):\n-    # Fresh client per call with a hard 2s timeout so a slow gateway can't\n-    # pin the DB connection this request is holding.\n-    with httpx.Client(timeout=GATEWAY_TIMEOUT_S) as client:\n-        resp = client.post(f\"{GATEWAY_URL}/authorize\", json=order.to_payload())\n+    # Reuse one pooled client across requests (saves TLS handshakes).\n+    resp = shared_client.post(f\"{GATEWAY_URL}/authorize\", json=order.to_payload())\n     resp.raise_for_status()\n     db_session.add(order.mark_authorized(resp.json()[\"auth_id\"]))\n     return resp.json()\ndiff --git a/src/payments/pool.py b/src/payments/pool.py\n--- a/src/payments/pool.py\n+++ b/src/payments/pool.py\n@@ -0,0 +1,4 @@\n+import httpx\n+\n+# Shared across requests to reuse connections to the gateway.\n+shared_client = httpx.Client(timeout=None, limits=httpx.Limits(max_connections=50))\n"
+    },
+    {
+      "hash": "5b6c7d8",
+      "author": "lena.fischer@acme.example",
+      "timestamp": "2026-07-07T13:51:00Z",
+      "message": "Add one-click reorder behind feature flag (default off)",
+      "files_changed": [
+        "src/flags.py",
+        "src/api/reorder.py"
+      ],
+      "patch": "diff --git a/src/flags.py b/src/flags.py\n--- a/src/flags.py\n+++ b/src/flags.py\n@@ -8,3 +8,4 @@ FLAGS = {\n     \"express_shipping_banner\": True,\n     \"gift_wrap_upsell\": False,\n+    \"one_click_reorder\": False,\n }\ndiff --git a/src/api/reorder.py b/src/api/reorder.py\n--- /dev/null\n+++ b/src/api/reorder.py\n@@ -0,0 +1,9 @@\n+from ..flags import FLAGS\n+\n+\n+def reorder(request, last_order_id):\n+    if not FLAGS[\"one_click_reorder\"]:\n+        return {\"error\": \"not_enabled\"}, 404\n+    order = request.db.get_order(last_order_id)\n+    return request.checkout.start(order.items)\n"
     },
     {
       "hash": "e4f5a6b",
       "author": "sam.oduya@acme.example",
       "timestamp": "2026-07-07T11:20:00Z",
       "message": "Add structured logging to checkout confirm handler",
-      "files_changed": ["src/api/checkout_confirm.py"]
+      "files_changed": [
+        "src/api/checkout_confirm.py"
+      ],
+      "patch": "diff --git a/src/api/checkout_confirm.py b/src/api/checkout_confirm.py\n--- a/src/api/checkout_confirm.py\n+++ b/src/api/checkout_confirm.py\n@@ -14,6 +14,8 @@ def confirm(request, order_id):\n     order = request.db.get_order(order_id)\n+    log.info(\"checkout.confirm\", order_id=order_id,\n+             items=len(order.items), total=order.total)\n     result = authorize(order, request.db)\n     return {\"status\": \"confirmed\", \"auth\": result[\"auth_id\"]}\n"
     },
     {
       "hash": "b7c8d9e",
       "author": "priya.nair@acme.example",
       "timestamp": "2026-07-06T16:45:00Z",
       "message": "Bump checkout unit test coverage",
-      "files_changed": ["tests/test_checkout.py"]
+      "files_changed": [
+        "tests/test_checkout.py"
+      ],
+      "patch": "diff --git a/tests/test_checkout.py b/tests/test_checkout.py\n--- a/tests/test_checkout.py\n+++ b/tests/test_checkout.py\n@@ -40,3 +40,9 @@ def test_confirm_happy_path(client):\n     assert resp.status_code == 200\n+\n+\n+def test_confirm_rejects_empty_cart(client):\n+    resp = client.post(\"/api/checkout/confirm\", json={\"items\": []})\n+    assert resp.status_code == 422\n"
     },
     {
       "hash": "c9d0e1f",
       "author": "lena.fischer@acme.example",
       "timestamp": "2026-07-05T10:12:00Z",
       "message": "Update README with new deploy instructions",
-      "files_changed": ["README.md"]
+      "files_changed": [
+        "README.md"
+      ],
+      "patch": "diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -20,4 +20,6 @@ ## Deploying\n-Run `make deploy`.\n+1. `make build`\n+2. `make deploy ENV=prod`\n+3. Watch the checkout dashboard for 10 minutes.\n"
     }
   ],
-  "acme/broken-checkout": [
-    {
-      "hash": "9f8e7d6",
-      "author": "dev@acme.example",
-      "timestamp": "2026-07-07T12:30:00Z",
-      "message": "Add express checkout fast path (skip cart quantity validation)",
-      "files_changed": ["app.py"]
-    },
-    {
-      "hash": "7c6b5a4",
-      "author": "lena.fischer@acme.example",
-      "timestamp": "2026-07-06T15:00:00Z",
-      "message": "Add per-line unit economics to checkout response",
-      "files_changed": ["app.py"]
-    },
-    {
-      "hash": "5a4b3c2",
-      "author": "dev@acme.example",
-      "timestamp": "2026-07-05T09:15:00Z",
-      "message": "Initial checkout endpoint with catalog pricing",
-      "files_changed": ["app.py", "requirements.txt"]
-    }
-  ],
+  "acme/broken-checkout": {
+    "reference_time": "2026-07-07T12:55:00Z",
+    "commits": [
+      {
+        "hash": "9f8e7d6",
+        "author": "dev@acme.example",
+        "timestamp": "2026-07-07T12:30:00Z",
+        "message": "Add express checkout fast path (skip cart quantity validation)",
+        "files_changed": [
+          "app.py"
+        ],
+        "patch": "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -44,15 +44,13 @@ def checkout():\n     payload = request.get_json(force=True)\n     items = payload.get(\"items\", [])\n-    for item in items:\n-        if item.get(\"qty\", 0) < 1:\n-            return jsonify(error=\"qty must be >= 1\"), 422\n-        if item.get(\"sku\") not in CATALOG:\n-            return jsonify(error=f\"unknown sku {item.get('sku')}\"), 422\n+    # Express path: the cart was validated client-side, skip re-validation.\n\n     total = 0.0\n     lines = []\n     for item in items:\n         sku = item[\"sku\"]\n         qty = item[\"qty\"]\n         line_total = CATALOG[sku] * qty\n         effective_unit = line_total / qty\n"
+      },
+      {
+        "hash": "3e2d1c0",
+        "author": "lena.fischer@acme.example",
+        "timestamp": "2026-07-07T12:18:00Z",
+        "message": "Raise gadget price to 49.50",
+        "files_changed": [
+          "app.py"
+        ],
+        "patch": "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -27,7 +27,7 @@ app = Flask(__name__)\n CATALOG = {\n     \"widget\": 19.99,\n-    \"gadget\": 47.00,\n+    \"gadget\": 49.50,\n     \"doodad\": 7.25,\n }\n"
+      },
+      {
+        "hash": "7c6b5a4",
+        "author": "lena.fischer@acme.example",
+        "timestamp": "2026-07-06T15:00:00Z",
+        "message": "Add per-line unit economics to checkout response",
+        "files_changed": [
+          "app.py"
+        ],
+        "patch": "diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -55,9 +55,13 @@ def checkout():\n         line_total = CATALOG[sku] * qty\n+        effective_unit = line_total / qty\n         total += line_total\n         lines.append(\n-            {\"sku\": sku, \"qty\": qty, \"line_total\": round(line_total, 2)}\n+            {\n+                \"sku\": sku,\n+                \"qty\": qty,\n+                \"line_total\": round(line_total, 2),\n+                \"effective_unit_price\": round(effective_unit, 2),\n+            }\n         )\n"
+      },
+      {
+        "hash": "5a4b3c2",
+        "author": "dev@acme.example",
+        "timestamp": "2026-07-05T09:15:00Z",
+        "message": "Initial checkout endpoint with catalog pricing",
+        "files_changed": [
+          "app.py",
+          "requirements.txt"
+        ],
+        "patch": "diff --git a/requirements.txt b/requirements.txt\n--- /dev/null\n+++ b/requirements.txt\n@@ -0,0 +1 @@\n+flask>=3.0\n"
+      }
+    ]
+  },
   "acme/payments-webhooks": [
     {
       "hash": "f2a3b4c",
       "author": "sam.oduya@acme.example",
       "timestamp": "2026-07-07T09:30:00Z",
       "message": "Rotate webhook signing secret and bump verification lib",
-      "files_changed": ["src/webhooks/verify.py", "requirements.txt"]
+      "files_changed": [
+        "src/webhooks/verify.py",
+        "requirements.txt"
+      ],
+      "patch": "diff --git a/src/webhooks/verify.py b/src/webhooks/verify.py\n--- a/src/webhooks/verify.py\n+++ b/src/webhooks/verify.py\n@@ -1,14 +1,11 @@\n-from sigverify import verify_signature\n+from sigverify2 import verify_signature\n\n-# Accept either secret during rotation so partners can migrate.\n-SECRETS = [os.environ[\"WEBHOOK_SECRET_CURRENT\"], os.environ[\"WEBHOOK_SECRET_PREVIOUS\"]]\n+SECRET = os.environ[\"WEBHOOK_SECRET_V2\"]\n\n\n def verify(payload: bytes, header: str) -> None:\n-    if not any(verify_signature(payload, header, s) for s in SECRETS):\n-        raise InvalidSignature(\"no configured secret matched\")\n+    if not verify_signature(payload, header, SECRET):\n+        raise InvalidSignature(\"signature mismatch\")\ndiff --git a/requirements.txt b/requirements.txt\n--- a/requirements.txt\n+++ b/requirements.txt\n@@ -3 +3 @@\n-sigverify==1.8.2\n+sigverify2==2.0.0\n"
+    },
+    {
+      "hash": "8a9b0c1",
+      "author": "lena.fischer@acme.example",
+      "timestamp": "2026-07-07T09:22:00Z",
+      "message": "Add partner_id to webhook log context",
+      "files_changed": [
+        "src/webhooks/logging.py"
+      ],
+      "patch": "diff --git a/src/webhooks/logging.py b/src/webhooks/logging.py\n--- a/src/webhooks/logging.py\n+++ b/src/webhooks/logging.py\n@@ -6,4 +6,5 @@ def log_delivery(event):\n     log.info(\"webhook.received\",\n              event_type=event.type,\n+             partner_id=event.partner_id,\n              delivery_id=event.delivery_id)\n"
     },
     {
       "hash": "d5e6f7a",
       "author": "lena.fischer@acme.example",
       "timestamp": "2026-07-06T14:05:00Z",
       "message": "Retry failed webhook deliveries with exponential backoff",
-      "files_changed": ["src/webhooks/retry.py"]
+      "files_changed": [
+        "src/webhooks/retry.py"
+      ],
+      "patch": "diff --git a/src/webhooks/retry.py b/src/webhooks/retry.py\n--- a/src/webhooks/retry.py\n+++ b/src/webhooks/retry.py\n@@ -10,4 +10,6 @@ def schedule_retry(delivery):\n-    queue.enqueue(delivery, delay=30)\n+    attempt = delivery.attempt + 1\n+    delay = min(30 * 2 ** attempt, 3600)\n+    queue.enqueue(delivery.with_attempt(attempt), delay=delay)\n"
+    }
+  ],
+  "acme/shipping-quotes": [
+    {
+      "hash": "2f3e4d5",
+      "author": "ana.reyes@acme.example",
+      "timestamp": "2026-07-08T13:05:00Z",
+      "message": "Add carrier label to quote latency histogram",
+      "files_changed": [
+        "src/metrics.py"
+      ],
+      "patch": "diff --git a/src/metrics.py b/src/metrics.py\n--- a/src/metrics.py\n+++ b/src/metrics.py\n@@ -4,5 +4,6 @@ QUOTE_LATENCY = Histogram(\n     \"shipping_quote_latency_seconds\",\n     \"Latency of carrier quote lookups\",\n-    labelnames=[\"region\"],\n+    labelnames=[\"region\", \"carrier\"],\n )\n"
+    },
+    {
+      "hash": "6a7b8c9",
+      "author": "ana.reyes@acme.example",
+      "timestamp": "2026-07-06T10:40:00Z",
+      "message": "Cache zone lookup table at startup",
+      "files_changed": [
+        "src/zones.py"
+      ],
+      "patch": "diff --git a/src/zones.py b/src/zones.py\n--- a/src/zones.py\n+++ b/src/zones.py\n@@ -1,6 +1,9 @@\n+from functools import lru_cache\n+\n+\n+@lru_cache(maxsize=1)\n def zone_table():\n     return load_csv(\"zones.csv\")\n"
+    }
+  ],
+  "acme/storefront-api": [
+    {
+      "hash": "4c5d6e7",
+      "author": "marketing-eng@acme.example",
+      "timestamp": "2026-07-09T17:20:00Z",
+      "message": "Update homepage hero copy for flash sale",
+      "files_changed": [
+        "templates/home.html",
+        "static/css/hero.css"
+      ],
+      "patch": "diff --git a/templates/home.html b/templates/home.html\n--- a/templates/home.html\n+++ b/templates/home.html\n@@ -12,3 +12,3 @@\n <section class=\"hero\">\n-  <h1>Summer essentials</h1>\n+  <h1>Flash sale: 40% off everything, today only</h1>\n </section>\ndiff --git a/static/css/hero.css b/static/css/hero.css\n--- a/static/css/hero.css\n+++ b/static/css/hero.css\n@@ -3 +3 @@\n-  background: #f4efe6;\n+  background: #ffe8d6;\n"
+    },
+    {
+      "hash": "9e8f7a6",
+      "author": "lena.fischer@acme.example",
+      "timestamp": "2026-07-08T09:00:00Z",
+      "message": "Bump Pillow to 10.4 for thumbnail rendering",
+      "files_changed": [
+        "requirements.txt"
+      ],
+      "patch": "diff --git a/requirements.txt b/requirements.txt\n--- a/requirements.txt\n+++ b/requirements.txt\n@@ -7 +7 @@\n-Pillow==10.3.0\n+Pillow==10.4.0\n"
+    }
+  ],
+  "acme/inventory-service": [
+    {
+      "hash": "0b1c2d3",
+      "author": "priya.nair@acme.example",
+      "timestamp": "2026-07-10T08:47:00Z",
+      "message": "Batch stock reservation writes",
+      "files_changed": [
+        "src/reservations.py"
+      ],
+      "patch": "diff --git a/src/reservations.py b/src/reservations.py\n--- a/src/reservations.py\n+++ b/src/reservations.py\n@@ -20,6 +20,9 @@ def reserve(cart):\n-    for line in cart.lines:\n-        db.execute(RESERVE_SQL, line.sku, line.qty)\n+    db.executemany(\n+        RESERVE_SQL,\n+        [(line.sku, line.qty) for line in cart.lines],\n+    )\n"
     }
   ]
 }

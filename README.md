@@ -54,10 +54,10 @@ flowchart LR
     REG -- SSE --> UI
 ```
 
-- **One execution path.** Analyses and postmortems start only through the SSE registry (`streams.py`). Each runs once per incident in a worker thread with its own DB session. Duplicate or reconnecting clients attach to the run in flight and resume after the last event id they saw. A reconnect for a run that has already finished never starts a new one.
-- **Grounding validator.** `submit_diagnosis` is checked against this run's tool results. The cited commit must be one that `get_recent_commits` returned and must have landed before onset. The runbook must be one that `search_runbooks` returned. If metrics or traffic data were missing, `high` confidence is refused and the reasoning must say what was missing. A failed check goes back to Claude as a tool error, and it corrects itself within the same run.
-- **The loop always terminates in a diagnosis.** The last turn forces `submit_diagnosis` on models that support a forced `tool_choice`; on newer models it sends an explicit instruction instead. If the model still doesn't submit, the server stores a low-confidence placeholder (commit `unknown`) built from the evidence gathered, instead of failing the request.
-- **Evidence is persisted.** `evidence_json` holds the ordered tool calls with their inputs, *raw* outputs and timings, plus the validation rejections, model, token usage (including cache reads) and duration. The UI renders it as the Evidence panel; `GET /api/incidents/{id}/evidence` returns it raw.
+-  Analyses and postmortems start only through the SSE registry (`streams.py`). Each runs once per incident in a worker thread with its own DB session. Duplicate or reconnecting clients attach to the run in flight and resume after the last event id they saw. A reconnect for a run that has already finished never starts a new one.
+- `submit_diagnosis` is checked against this run's tool results. The cited commit must be one that `get_recent_commits` returned and must have landed before onset. The runbook must be one that `search_runbooks` returned. If metrics or traffic data were missing, `high` confidence is refused and the reasoning must say what was missing. A failed check goes back to Claude as a tool error, and it corrects itself within the same run.
+- The loop always terminates in a diagnosis. The last turn forces `submit_diagnosis` on models that support a forced `tool_choice`; on newer models it sends an explicit instruction instead. If the model still doesn't submit, the server stores a low-confidence placeholder (commit `unknown`) built from the evidence gathered, instead of failing the request.
+- Evidence is persisted, `evidence_json` holds the ordered tool calls with their inputs, raw outputs and timings, plus the validation rejections, model, token usage (including cache reads) and duration. The UI renders it as the Evidence panel; `GET /api/incidents/{id}/evidence` returns it raw.
 
 ## Evaluation & reliability
 

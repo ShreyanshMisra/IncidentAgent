@@ -1,0 +1,196 @@
+{
+ "scenario": {
+  "repo": "acme/ticket-sales",
+  "window": {
+   "start": "2026-12-25T18:30:40Z",
+   "minutes": 4.0
+  },
+  "step_seconds": 15,
+  "scale": 1,
+  "rollout_minutes": 0,
+  "params": {
+   "client_timeout_s": 10.0,
+   "background_error_rate": 0,
+   "traffic_times": 1.0,
+   "bad_share": 0.49274
+  },
+  "conditions": [
+   {
+    "id": "slow:GET /prices/{id}",
+    "label": "Trouble at GET /prices/{id}",
+    "short": "slowdown in prices",
+    "from": "2026-12-25T18:31:41Z",
+    "detail": "From 18:31:41, 49% of calls get no answer in time.",
+    "evidence": "`GET /prices/{id}`: 49% of calls get no answer in time from 18:31:41, up from 0%"
+   }
+  ],
+  "fixes": [],
+  "sweep": {
+   "param": "bad_share",
+   "label": "Share of dependency calls that fail or hang",
+   "unit": "%",
+   "values": [
+    0.0,
+    0.123,
+    0.246,
+    0.37,
+    0.493,
+    0.69
+   ]
+  },
+  "stress": {
+   "label": "The dependency fails 1.4 times as often",
+   "params": {
+    "bad_share": 0.69
+   }
+  },
+  "guard": {
+   "title": "ticket-sales survives the conditions of 25 December 2026",
+   "max_error_pct": 2.0
+  },
+  "assumptions": [
+   "Traffic is the recorded requests, at the times they arrived.",
+   "Callers give up after 10s, as they did in the recording.",
+   "A call that got no answer within 4s is treated as never answering.",
+   "Dependencies behave the same however the service calls them, so load they'd feel from retries isn't modelled.",
+   "The replica runs one process with FastAPI's default of 40 worker threads.",
+   "What responses contained isn't in traces. Code that branches on it isn't covered.",
+   "Every commit was live before the recording began."
+  ]
+ },
+ "metrics": {
+  "window": "2026-12-25T18:30:40Z/2026-12-25T18:34:40Z",
+  "interval_seconds": 15,
+  "series": {
+   "error_rate_pct": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    4.67,
+    13.56,
+    30.16,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0,
+    100.0
+   ],
+   "requests_per_min": [
+    1700,
+    1800,
+    1804,
+    1796,
+    1800,
+    1800,
+    1804,
+    1800,
+    1796,
+    1800,
+    1800,
+    1800,
+    1804,
+    1796,
+    1804,
+    1796
+   ],
+   "p95_latency_ms": [
+    64,
+    63,
+    64,
+    64,
+    9313,
+    10006,
+    10017,
+    10030,
+    10013,
+    10009,
+    10012,
+    10118,
+    10008,
+    10008,
+    10008,
+    10009
+   ]
+  },
+  "baseline": {
+   "error_rate_pct": 0.0,
+   "p95_latency_ms": 64,
+   "requests_per_min": 1769
+  }
+ },
+ "commits": [
+  {
+   "hash": "9081983",
+   "author": "sam.oduya@acme.example",
+   "timestamp": "2026-12-25T17:49:20Z",
+   "message": "Give slow pricing calls time to answer",
+   "files_changed": [
+    "src/pricing.py"
+   ],
+   "patch": "diff --git a/src/pricing.py b/src/pricing.py\nindex 21ba208..b9a2315 100644\n--- a/src/pricing.py\n+++ b/src/pricing.py\n@@ -2,7 +2,7 @@ import os\n \n import httpx\n \n-TIMEOUT_S = 1.0\n+TIMEOUT_S = 4.0\n client = httpx.Client(base_url=os.environ[\"PRICING_URL\"], timeout=TIMEOUT_S)\n \n # Tries before giving up on a price.\n"
+  },
+  {
+   "hash": "6bdffa8",
+   "author": "lena.fischer@acme.example",
+   "timestamp": "2026-12-25T16:54:20Z",
+   "message": "Explain missing prices in the README",
+   "files_changed": [
+    "README.md"
+   ],
+   "patch": "diff --git a/README.md b/README.md\nindex 118e586..27bc074 100644\n--- a/README.md\n+++ b/README.md\n@@ -1,3 +1,3 @@\n # ticket-sales\n \n-Events, venues and live prices.\n+Events, venues and live prices. A price is null when pricing is unavailable.\n"
+  },
+  {
+   "hash": "ee01442",
+   "author": "tom.reyes@acme.example",
+   "timestamp": "2026-12-25T15:05:20Z",
+   "message": "Show the venue's city",
+   "files_changed": [
+    "src/app.py",
+    "src/db.py"
+   ],
+   "patch": "diff --git a/src/app.py b/src/app.py\nindex ead27cc..77ac25a 100644\n--- a/src/app.py\n+++ b/src/app.py\n@@ -11,7 +11,7 @@ def venue(venue_id: int):\n     row = find_venue(venue_id)\n     if row is None:\n         raise HTTPException(status_code=404)\n-    return {\"id\": venue_id, \"name\": row.name}\n+    return {\"id\": venue_id, \"name\": row.name, \"city\": row.city}\n \n \n @app.get(\"/events/{event_id}\")\ndiff --git a/src/db.py b/src/db.py\nindex eeae76b..08ed1e4 100644\n--- a/src/db.py\n+++ b/src/db.py\n@@ -7,7 +7,7 @@ engine = create_engine(os.environ[\"DATABASE_URL\"], pool_size=20, max_overflow=20\n \n def find_venue(venue_id):\n     with engine.connect() as conn:\n-        return conn.execute(text(\"SELECT name FROM venues WHERE id = :id\"), {\"id\": venue_id}).first()\n+        return conn.execute(text(\"SELECT name, city FROM venues WHERE id = :id\"), {\"id\": venue_id}).first()\n \n \n def find_event(event_id):\n"
+  },
+  {
+   "hash": "1c61762",
+   "author": "priya.nair@acme.example",
+   "timestamp": "2026-12-24T17:20:20Z",
+   "message": "Retry pricing so a blip doesn't hide the price",
+   "files_changed": [
+    "src/pricing.py"
+   ],
+   "patch": "diff --git a/src/pricing.py b/src/pricing.py\nindex 65e719c..21ba208 100644\n--- a/src/pricing.py\n+++ b/src/pricing.py\n@@ -6,7 +6,7 @@ TIMEOUT_S = 1.0\n client = httpx.Client(base_url=os.environ[\"PRICING_URL\"], timeout=TIMEOUT_S)\n \n # Tries before giving up on a price.\n-ATTEMPTS = 1\n+ATTEMPTS = 3\n \n \n def live_price(event_id):\n"
+  }
+ ],
+ "traffic": {
+  "requests_per_minute": 1769,
+  "unique_users_per_minute": 0,
+  "conversion_rate": 0.0,
+  "average_order_value_usd": 0.0
+ },
+ "incident": {
+  "external_id": "INC-2026-1225",
+  "detected_at": "2026-12-25T18:34:40Z",
+  "service": "ticket-sales",
+  "repo": "acme/ticket-sales",
+  "severity": "SEV1",
+  "alert": "ticket-sales is failing up to 100% of requests (baseline 0%)",
+  "signals": [
+   "`GET /prices/{id}`: 49% of calls get no answer in time from 18:31:41, up from 0%"
+  ]
+ },
+ "source": {
+  "spans": 33564,
+  "requests": 7175,
+  "calls": 10520,
+  "commits": 4,
+  "dependencies": [
+   "GET /prices/{id}",
+   "database"
+  ]
+ }
+}

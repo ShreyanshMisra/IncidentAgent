@@ -1,0 +1,79 @@
+{
+  "recorded_at": "2026-12-25T18:30:40+00:00",
+  "runs": [
+    {
+      "id": "incident",
+      "left_out": [],
+      "requests": 5400,
+      "error_pct": 79.52,
+      "hang_share": 0.5
+    },
+    {
+      "id": "incident-again",
+      "left_out": [],
+      "requests": 5400,
+      "error_pct": 86.52,
+      "hang_share": 0.5
+    },
+    {
+      "id": "without-retries",
+      "left_out": [
+        "1c61762"
+      ],
+      "requests": 5400,
+      "error_pct": 0.0,
+      "hang_share": 0.5
+    },
+    {
+      "id": "without-longer-timeout",
+      "left_out": [
+        "9081983"
+      ],
+      "requests": 5400,
+      "error_pct": 0.0,
+      "hang_share": 0.5
+    },
+    {
+      "id": "without-slow-pricing",
+      "left_out": [],
+      "requests": 5400,
+      "error_pct": 0.0,
+      "hang_share": 0.0
+    },
+    {
+      "id": "fewer-hang-25",
+      "left_out": [],
+      "hang_share": 0.25,
+      "requests": 5400,
+      "error_pct": 0.61
+    },
+    {
+      "id": "fewer-hang-35",
+      "left_out": [],
+      "hang_share": 0.35,
+      "requests": 5400,
+      "error_pct": 2.28
+    },
+    {
+      "id": "fewer-hang-40",
+      "left_out": [],
+      "hang_share": 0.4,
+      "requests": 5400,
+      "error_pct": 2.89
+    },
+    {
+      "id": "fewer-hang-45",
+      "left_out": [],
+      "hang_share": 0.45,
+      "requests": 5400,
+      "error_pct": 56.46
+    },
+    {
+      "id": "more-hang-70",
+      "left_out": [],
+      "hang_share": 0.7,
+      "requests": 5400,
+      "error_pct": 97.3
+    }
+  ]
+}

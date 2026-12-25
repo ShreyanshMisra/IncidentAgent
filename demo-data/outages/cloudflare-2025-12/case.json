@@ -1,0 +1,90 @@
+{
+ "id": "cloudflare-2025-12",
+ "company": "Cloudflare",
+ "title": "A kill switch met a rule it had never been used on",
+ "date": "2025-12-05",
+ "start": "2025-12-05T08:47:00Z",
+ "sources": [
+  {
+   "title": "Cloudflare outage on December 5, 2025",
+   "url": "https://blog.cloudflare.com/5-december-2025-outage/"
+  }
+ ],
+ "basis": "Published code",
+ "basis_detail": "The failing Lua lines are Cloudflare's, from the report. They run in a real Lua 5.1 interpreter.",
+ "summary": "Cloudflare turned off an internal WAF test rule with its kill switch. For 25 minutes, about 28% of its HTTP traffic got a 500.",
+ "finding": "Neither the kill switch nor the old bug fails alone. Real Lua gives the same error message as the report.",
+ "measure": "Requests that get a 500",
+ "factors": [
+  {
+   "id": "killswitch",
+   "short": "the kill switch",
+   "kind": "change",
+   "label": "The test rule is switched off",
+   "detail": "Thrown at 08:47 through the global configuration system, which reaches every server in seconds.",
+   "edits": [
+    {
+     "path": "killswitch.lua",
+     "old": "return {}",
+     "new": "return { [\"run-test-rules\"] = true }"
+    }
+   ]
+  },
+  {
+   "id": "no-nil-check",
+   "short": "the unchecked read",
+   "kind": "weakness",
+   "label": "The result is read without checking it exists",
+   "detail": "In the code for years. No one had switched off an \"execute\" rule before.",
+   "edits": [
+    {
+     "path": "rulesets.lua",
+     "old": " and rule_result.execute then",
+     "new": " then"
+    }
+   ]
+  }
+ ],
+ "facts": [
+  {
+   "id": "message",
+   "says": "Lua raised \"attempt to index field 'execute' (a nil value)\""
+  },
+  {
+   "id": "share",
+   "says": "About 28% of HTTP traffic was affected"
+  },
+  {
+   "id": "instant",
+   "says": "The change reached the whole fleet within seconds"
+  }
+ ],
+ "fixes": [
+  {
+   "title": "Check that the rule ran before reading its result",
+   "source": "The missing check",
+   "edits": [
+    {
+     "path": "rulesets.lua",
+     "old": "if rule_result.action == \"execute\" then\n      rule_result.execute.results",
+     "new": "if rule_result.action == \"execute\" and rule_result.execute then\n      rule_result.execute.results"
+    }
+   ]
+  },
+  {
+   "title": "Fail open: if rules crash, let the request through",
+   "source": "Cloudflare's stated plan",
+   "edits": [
+    {
+     "path": "rulesets.lua",
+     "old": "\nreturn M\n",
+     "new": "\nlocal evaluate = M.evaluate\nfunction M.evaluate(rules, killed)\n  local ok, results = pcall(evaluate, rules, killed)\n  return ok and results or {}\nend\n\nreturn M\n"
+    }
+   ]
+  }
+ ],
+ "limits": [
+  "The evaluator around Cloudflare's lines is ours, and far smaller than theirs.",
+  "The 28% is an input taken from the report, not something the model works out."
+ ]
+}

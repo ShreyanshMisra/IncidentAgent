@@ -14,13 +14,17 @@ dependencies = [
     "pydantic-settings>=2.2",
     "python-dotenv>=1.0",
     "sqlalchemy>=2.0",
+    "greenlet>=3.1",
 ]
 
 [dependency-groups]
 dev = [
     "pytest>=8.0",
     "ruff>=0.6",
+    { include-group = "mcp" },
 ]
+# Only the local server for coding agents (app/mcp_server.py) needs this.
+mcp = ["mcp>=2.4"]
 
 [tool.uv]
 package = false

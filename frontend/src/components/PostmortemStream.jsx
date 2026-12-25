@@ -10,7 +10,6 @@ import { Markdown } from "./Markdown";
  */
 export function PostmortemStream({ incidentId, onDone, onError }) {
   const [markdown, setMarkdown] = useState("");
-  const [started, setStarted] = useState(false);
   const bodyRef = useRef(null);
   const doneRef = useRef(false);
 
@@ -22,7 +21,6 @@ export function PostmortemStream({ incidentId, onDone, onError }) {
       const event = JSON.parse(message.data);
       switch (event.type) {
         case "start":
-          setStarted(true);
           setMarkdown("");
           break;
         case "text":
@@ -49,7 +47,7 @@ export function PostmortemStream({ incidentId, onDone, onError }) {
 
     source.onerror = () => {
       if (!doneRef.current && source.readyState === EventSource.CLOSED) {
-        onError("Couldn't start the postmortem (rate limit, auth, or server unavailable).");
+        onError("Couldn't start the postmortem. You may have hit the hourly limit. Try again later.");
       }
     };
 
@@ -62,17 +60,10 @@ export function PostmortemStream({ incidentId, onDone, onError }) {
   }, [markdown]);
 
   return (
-    <section className="card postmortem">
-      <h2 className="card-title">
-        <span className="pulse-ring" />
-        Agent is drafting the postmortem · live
-      </h2>
-      <div ref={bodyRef} className="postmortem-stream-body">
-        {markdown ? (
-          <Markdown source={markdown} />
-        ) : (
-          <div className="agent-feed-waiting">{started ? "writing…" : "connecting to agent…"}</div>
-        )}
+    <section className="block postmortem" aria-live="polite">
+      <h2>Writing the postmortem</h2>
+      <div ref={bodyRef} className="feed">
+        {markdown ? <Markdown source={markdown} /> : <p className="muted">Starting</p>}
       </div>
     </section>
   );

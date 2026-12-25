@@ -1,0 +1,104 @@
+{
+ "id": "crowdstrike-2024",
+ "company": "CrowdStrike",
+ "title": "The 21st field that crashed Windows PCs worldwide",
+ "date": "2024-07-19",
+ "start": "2024-07-19T04:09:00Z",
+ "sources": [
+  {
+   "title": "Channel File 291 root cause analysis (PDF)",
+   "url": "https://www.crowdstrike.com/wp-content/uploads/2024/08/Channel-File-291-Incident-Root-Cause-Analysis-08.06.2024.pdf"
+  },
+  {
+   "title": "Preliminary post incident review",
+   "url": "https://www.crowdstrike.com/en-us/blog/falcon-content-update-preliminary-post-incident-report/"
+  }
+ ],
+ "basis": "Public report",
+ "basis_detail": "The C code is ours, written to follow CrowdStrike's analysis. It's compiled and really does read past the end of memory.",
+ "summary": "A content update told the Falcon sensor to look at a 21st input. The sensor supplied 20, and Windows machines crashed around the world.",
+ "finding": "All three parts are needed. The mismatch shipped in February and did nothing until the July update used the last field.",
+ "measure": "Machines that crash",
+ "factors": [
+  {
+   "id": "content",
+   "short": "the field 21 match",
+   "kind": "change",
+   "label": "The update matches on field 21",
+   "detail": "Every earlier update left that field as a wildcard, which is never compared.",
+   "edits": [
+    {
+     "path": "channel-291.txt",
+     "old": "*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n",
+     "new": "*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\n*\nexample\n"
+    }
+   ]
+  },
+  {
+   "id": "mismatch",
+   "short": "the input mismatch",
+   "kind": "weakness",
+   "label": "The sensor supplies 20 inputs, not 21",
+   "detail": "In the sensor since version 7.11 in February 2024. Tests used wildcards, so they passed.",
+   "edits": [
+    {
+     "path": "ipc_template.h",
+     "old": "#define INPUTS_SUPPLIED 21",
+     "new": "#define INPUTS_SUPPLIED 20"
+    }
+   ]
+  },
+  {
+   "id": "no-bounds",
+   "short": "the unchecked read",
+   "kind": "weakness",
+   "label": "No check before reading an input",
+   "detail": "The interpreter trusts the field count and reads past the end of the array.",
+   "edits": [
+    {
+     "path": "interpreter.c",
+     "old": "        if (i >= supplied)\n            return 0;\n",
+     "new": ""
+    }
+   ]
+  }
+ ],
+ "facts": [
+  {
+   "id": "validator",
+   "says": "The validator passed the update because it also expected 21 fields"
+  },
+  {
+   "id": "crash",
+   "says": "Reading the 21st value was an out-of-bounds read that crashed the system"
+  }
+ ],
+ "fixes": [
+  {
+   "title": "Check bounds before every read",
+   "source": "Done by CrowdStrike on July 25",
+   "edits": [
+    {
+     "path": "interpreter.c",
+     "old": "        if (strstr",
+     "new": "        if (i >= supplied)\n            return 0;\n        if (strstr"
+    }
+   ]
+  },
+  {
+   "title": "Supply all 21 inputs",
+   "source": "Done by CrowdStrike",
+   "edits": [
+    {
+     "path": "ipc_template.h",
+     "old": "#define INPUTS_SUPPLIED 20",
+     "new": "#define INPUTS_SUPPLIED 21"
+    }
+   ]
+  }
+ ],
+ "limits": [
+  "This is an ordinary program, not a Windows kernel driver, so it dies alone instead of taking the machine with it.",
+  "We put unreadable memory right after the array, so the bad read always faults. In the field it depended on what was there."
+ ]
+}

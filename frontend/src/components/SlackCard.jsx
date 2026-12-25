@@ -68,26 +68,10 @@ export function SlackCard({ text, timestamp }) {
 
   return (
     <div className="slack-card">
-      <div className="slack-header">
-        <span className="slack-channel"># incidents</span>
-        <span className="slack-workspace">acme.slack.com</span>
+      <div className="slack-meta">
+        <strong>Incident Agent</strong> in #incidents, {time} UTC
       </div>
-      <div className="slack-message">
-        <div className="slack-avatar" aria-hidden="true">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-            strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
-          </svg>
-        </div>
-        <div className="slack-body">
-          <div className="slack-meta">
-            <span className="slack-name">Incident Agent</span>
-            <span className="slack-app-tag">APP</span>
-            <span className="slack-time">{time} UTC</span>
-          </div>
-          <div className="slack-text" dangerouslySetInnerHTML={{ __html: html }} />
-        </div>
-      </div>
+      <div className="slack-text" dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
 }

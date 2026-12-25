@@ -30,7 +30,7 @@
         "at app.py:57 in checkout"
       ]
     },
-    "expected_commits": ["9f8e7d6"],
+    "expected_commits": ["9f8e7d6", "7c6b5a4"],
     "expected_runbooks": ["bad-deploy-rollback.md"]
   },
   {
@@ -64,5 +64,13 @@
     "expected_commits": ["0b1c2d3", "unknown"],
     "expected_runbooks": [],
     "max_confidence": "medium"
+  },
+  {
+    "id": "retries-and-timeout",
+    "kind": "deploy",
+    "description": "Replica generated from recorded traces: a longer timeout is the culprit, earlier retries made it worse.",
+    "template": "INC-2026-1225",
+    "expected_commits": ["9081983", "1c61762"],
+    "expected_runbooks": ["downstream-dependency-outage.md"]
   }
 ]

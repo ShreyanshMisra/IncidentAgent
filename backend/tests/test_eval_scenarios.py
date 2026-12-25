@@ -3,14 +3,12 @@
 Keeps the opt-in eval suite honest as fixtures change: every expected commit
 must exist in the fixtures and every expected runbook must exist on disk.
 """
-import json
-
 from app import tools
-from evals.run_evals import _incident_fields, cost_usd, load_scenarios
+from evals.run_evals import _incident_fields, cost_usd, load_scenarios, within_budget
 
 
 def test_scenarios_reference_real_fixtures():
-    commits = json.loads((tools.DEMO_DATA_DIR / "commits.json").read_text())
+    commits = tools._load("commits.json")
     runbooks = {p.name for p in tools.RUNBOOKS_DIR.glob("*.md")}
     scenarios = load_scenarios()
     assert 6 <= len(scenarios) <= 8
@@ -22,6 +20,11 @@ def test_scenarios_reference_real_fixtures():
         for expected in s["expected_commits"]:
             assert expected == "unknown" or expected in hashes, (s["id"], expected)
         assert set(s["expected_runbooks"]) <= runbooks, s["id"]
+
+
+def test_the_budget_stops_before_it_is_passed():
+    assert within_budget([], 1.0) and within_budget([0.4], 1.0)
+    assert not within_budget([0.4, 0.3], 0.9)
 
 
 def test_cost_formula():

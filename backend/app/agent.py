@@ -9,6 +9,12 @@ The loop always ends in a stored diagnosis:
   that support forced tool_choice), and if the model still doesn't submit, a
   low-confidence diagnosis is synthesized from the evidence gathered so far.
 
+* when a replica of the service exists, the outage is replayed without each
+  suspect (app/lab), and a diagnosis that contradicts the replay is rejected.
+
+`analyze_incident` can also run without a model: app/autopilot.py takes the
+same steps through the same tools and the same validator.
+
 Everything the agent saw — tool inputs, raw outputs, rejections, token usage —
 is persisted as `evidence_json` next to the diagnosis so a reviewer can check
 every claim after the fact.
@@ -29,7 +35,8 @@ from sqlalchemy.orm import Session
 from . import tools
 from .advisory import format_advisory_post, post_to_slack
 from .config import settings
-from .models import Incident
+from .lab import experiment, sandbox
+from .models import Guard, Incident
 from .timeutil import iso_z, parse_ts, utcnow_naive
 
 logger = logging.getLogger(__name__)
@@ -139,6 +146,27 @@ TOOL_DEFINITIONS = [
         },
     },
     {
+        "name": "replay_incident",
+        "description": (
+            "Replay the outage in a replica of the service with every combination of "
+            "suspect commits and outside conditions switched on and off. Reports which "
+            "change the failure needs, which made no difference, whether the replay "
+            "matches the recorded metrics, and whether each candidate fix holds. This is "
+            "an experiment, so it outweighs reasoning from timing or from reading a diff. "
+            "Call it once you have metrics and commits. Errors if the service has no replica."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "service": {
+                    "type": "string",
+                    "description": "The affected service name, e.g. 'checkout-service'",
+                },
+            },
+            "required": ["service"],
+        },
+    },
+    {
         "name": "submit_diagnosis",
         "description": (
             "Submit the final structured diagnosis. Call this exactly once, after "
@@ -195,6 +223,44 @@ TOOL_DEFINITIONS = [
     },
 ]
 
+# Only offered where running code the model wrote is allowed (see config.py).
+TEST_FIX_TOOL = {
+    "name": "test_fix",
+    "description": (
+        "Replay the outage with your own code change applied to the current version, under "
+        "the same conditions and under harsher ones. Use it when the candidate fixes from "
+        "replay_incident are missing the change you would recommend. Each edit replaces text "
+        "that must occur exactly once in the file."
+    ),
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "service": {"type": "string"},
+            "title": {"type": "string", "description": "The change in one short line"},
+            "edits": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string"},
+                        "old": {"type": "string"},
+                        "new": {"type": "string"},
+                    },
+                    "required": ["path", "old", "new"],
+                },
+            },
+        },
+        "required": ["service", "title", "edits"],
+    },
+}
+
+
+def tool_definitions() -> list[dict]:
+    if not settings.custom_code_allowed:
+        return TOOL_DEFINITIONS
+    return [*TOOL_DEFINITIONS[:-1], TEST_FIX_TOOL, TOOL_DEFINITIONS[-1]]
+
+
 SYSTEM_PROMPT = """\
 You are an autonomous incident-response agent for an e-commerce platform.
 
@@ -212,7 +278,13 @@ Given a production alert, investigate step by step:
    off, test-only changes) are not causes, however close in time.
 3. Search the runbooks for the documented failure mode and cite the specific
    runbook your mitigation advice comes from.
-4. Estimate user and dollar impact for the incident window using the traffic
+4. Replay the incident. If a replica exists, the replay tells you which change
+   the failure needs. Follow its verdict: name the commit it calls the cause,
+   and don't blame one it cleared. If it found a condition that set the failure
+   off (a slow dependency, a surge), explain both halves: what triggered it and
+   which change removed the protection. If there is no replica, say in your
+   reasoning that the cause is inferred, not tested.
+5. Estimate user and dollar impact for the incident window using the traffic
    data, and restate the math so it is explainable. Rates passed to
    estimate_impact are fractions (12.4% -> 0.124).
 
@@ -223,15 +295,20 @@ saturating capacity, a provider outage — say so and set likely_commit to
 which is worse than saying you don't know.
 
 Confidence rubric:
-- high: onset aligns tightly with a specific commit AND its diff explains the
-  symptoms, with metrics, commits, and impact data all available. For a
-  non-deploy cause: the metrics clearly show the alternative mechanism.
+- high: the replay reproduced the failure and supports your cause, with
+  metrics, commits, and impact data all available. With no replica: onset
+  aligns tightly with a specific commit AND its diff explains the symptoms, or,
+  for a non-deploy cause, the metrics clearly show the mechanism.
 - medium: the evidence is consistent but partial — e.g. the timing fits but
   the diff only plausibly explains the symptoms, or one data source is weak.
 - low: key evidence is missing (metrics, commits, or traffic data unavailable
   or erroring), or several explanations remain open.
 If any tool errored or returned no data, you may not claim high confidence,
 and your reasoning must say explicitly which evidence was unavailable.
+
+In suggested_next_steps, put a fix that held in the replay first, and warn about
+any that failed under harsher conditions. The replay is a simulation: say
+"reproduced in our replica", never "proven".
 
 When your investigation is complete, call submit_diagnosis exactly once.
 Cite only commit hashes returned by get_recent_commits and runbook filenames
@@ -271,13 +348,13 @@ def get_client() -> anthropic.Anthropic:
 
 
 def supports_forced_tool_choice(model: str) -> bool:
-    """Forced tool_choice works on the Claude 4.x models (with thinking off).
+    """Forced tool_choice works on Claude 4.x models (thinking off) and Haiku 5.5.
 
-    Newer models (Opus 5.5, Sonnet 5.5, Fable 5.1+) reject a forced
+    Other newer models (Opus 5.5, Sonnet 5.5, Fable 5.1+) reject a forced
     tool_choice outright, so for those the final turn relies on the explicit
     nudge plus the server-side fallback diagnosis.
     """
-    return re.search(r"claude-[a-z]+-4-\d", model) is not None
+    return re.search(r"claude-([a-z]+-4-\d|haiku-5-5)", model) is not None
 
 
 # --- run state & grounding -------------------------------------------------
@@ -291,6 +368,7 @@ class RunState:
     succeeded: set[str] = field(default_factory=set)
     errored: set[str] = field(default_factory=set)
     symptom_onset: str | None = None
+    replay: dict | None = None
     tool_calls: list[dict] = field(default_factory=list)
     rejections: list[dict] = field(default_factory=list)
 
@@ -309,6 +387,8 @@ class RunState:
         elif name == "get_service_metrics":
             onset = output.get("symptom_onset")
             self.symptom_onset = onset["timestamp"] if onset else None
+        elif name == "replay_incident":
+            self.replay = output
 
     def missing_evidence(self) -> list[str]:
         """Evidence tools that never returned data in this run."""
@@ -332,8 +412,31 @@ def _match_runbook(value: str, known: dict[str, dict]) -> str | None:
     return None
 
 
-def validate_diagnosis(diagnosis: dict, state: RunState) -> tuple[dict, list[str]]:
+def _check_against_replay(diag: dict, replay: dict) -> str | None:
+    """A reproduced replay settles which commits may be named. A failed one settles nothing."""
+    if replay["status"] != "reproduced":
+        if diag.get("confidence") == "high":
+            return ("The replay did not reproduce the recorded incident, so confidence cannot be "
+                    "'high'. Use 'medium' or 'low'.")
+        return None
+    named, cause = diag["likely_commit"], replay["cause"]
+    allowed = [cause["commit"], *cause["latent"]] if cause["commit"] else ["unknown"]
+    if named in allowed:
+        return None
+    if named == "unknown":
+        return (f"The replay reproduced the failure and it stops when {cause['commit']} is removed. "
+                f"Set likely_commit to {cause['commit']}.")
+    return (f"The replay contradicts likely_commit {named}: the failure still happens without it. "
+            f"{replay['finding']} Set likely_commit to {allowed[0]!r}.")
+
+
+def validate_diagnosis(
+    diagnosis: dict, state: RunState, replica: str | None = None
+) -> tuple[dict, list[str]]:
     """Check a submission against this run's tool results.
+
+    `replica` names the service when it can be replayed; the diagnosis then has
+    to rest on that replay.
 
     Returns (normalized_diagnosis, problems). Normalization canonicalizes a
     grounded commit/runbook to the exact value the tools returned.
@@ -378,6 +481,16 @@ def validate_diagnosis(diagnosis: dict, state: RunState) -> tuple[dict, list[str
         else:
             diag["runbook_used"] = match
 
+    if state.replay:
+        problem = _check_against_replay(diag, state.replay)
+        if problem and not problems:
+            problems.append(problem)
+    elif replica and "replay_incident" not in state.errored:
+        problems.append(
+            f"{replica} has a replica and you have not replayed this incident. Call "
+            "replay_incident before submitting."
+        )
+
     missing = state.missing_evidence()
     if missing:
         if diag.get("confidence") == "high":
@@ -408,6 +521,13 @@ def _auto_correct(diag: dict, problems: list[str], state: RunState) -> dict:
     if fixed["runbook_used"] != "none" and fixed["runbook_used"] not in state.runbooks:
         notes.append(f"runbook_used {fixed['runbook_used']!r} was ungrounded")
         fixed["runbook_used"] = "none"
+    if state.replay and _check_against_replay(fixed, state.replay):
+        if state.replay["status"] == "reproduced":
+            fixed["likely_commit"] = state.replay["cause"]["commit"] or "unknown"
+            notes.append(f"likely_commit now follows the replay: {state.replay['finding']}")
+        else:
+            fixed["confidence"] = "medium"
+            notes.append("the replay did not reproduce the incident")
     missing = state.missing_evidence()
     if missing:
         fixed["confidence"] = "low"
@@ -458,7 +578,7 @@ def _fallback_diagnosis(state: RunState) -> dict:
 # --- tool execution --------------------------------------------------------
 
 def _execute_tool(
-    name: str, tool_input: dict, anchor: datetime | None = None
+    name: str, tool_input: dict, anchor: datetime | None = None, on_progress=None
 ) -> tuple[str, bool]:
     """Run a tool, returning (json_result, is_error).
 
@@ -486,6 +606,11 @@ def _execute_tool(
                 baseline_error_rate=float(tool_input["baseline_error_rate"]),
                 window_minutes=int(tool_input["window_minutes"]),
             )
+        elif name == "replay_incident":
+            result = experiment.brief(experiment.get(tool_input["service"], on_progress))
+        elif name == "test_fix" and settings.custom_code_allowed:
+            sandbox.screen_edits(tool_input["edits"])
+            result = experiment.test_fix(tool_input["service"], tool_input["title"], tool_input["edits"])
         else:
             return f"Unknown tool: {name}", True
     except Exception as exc:  # surface tool errors to the model, not the API
@@ -521,6 +646,11 @@ def _summarize_tool_result(name: str, content: str, is_error: bool) -> str:
             f"~{result['affected_users']:,} users affected, "
             f"~${result['estimated_dollar_impact_usd']:,.0f} at risk"
         )
+    if name == "replay_incident":
+        return f"{result['finding']} ({result['replays']} replays)"
+    if name == "test_fix":
+        verdict = "holds" if result["holds"] else "still fails"
+        return f"{result['title']}: {verdict} ({result['error_pct']}% errors)"
     return "done"
 
 
@@ -540,19 +670,123 @@ def _add_usage(total: dict, usage) -> None:
         total[key] += getattr(usage, key, 0) or 0
 
 
+# --- one tool call ----------------------------------------------------------
+
+def call_tool(
+    state: RunState, emit, id_: str, name: str, tool_input: dict, anchor: datetime
+) -> tuple[str, bool]:
+    """Run a tool, record it as evidence, and report it on the event stream."""
+    started = time.monotonic()
+    content, is_error = _execute_tool(name, tool_input, anchor=anchor, on_progress=emit)
+    output = _parse_output(content, is_error)
+    state.record(name, output, is_error)
+    state.tool_calls.append(
+        {
+            "id": id_,
+            "name": name,
+            "input": tool_input,
+            "output": output,
+            "is_error": is_error,
+            "duration_ms": round((time.monotonic() - started) * 1000),
+        }
+    )
+    emit(
+        {
+            "type": "tool_result",
+            "id": id_,
+            "tool": name,
+            "is_error": is_error,
+            "summary": _summarize_tool_result(name, content, is_error),
+        }
+    )
+    return content, is_error
+
+
 # --- the loop --------------------------------------------------------------
 
-def analyze_incident(incident_id: int, db: Session, on_event=None) -> dict:
-    """Run the Claude tool-use loop for one incident and persist the diagnosis.
+@dataclass
+class Outcome:
+    """What an investigation produced, whichever engine ran it."""
 
-    `on_event` (optional) receives dict events as the agent works — text
-    narration deltas and real tool-call events from the API response stream —
-    so callers can relay them to a UI (see streams.py / the SSE endpoint).
+    diagnosis: dict
+    model: str
+    iterations: int | None = None
+    usage: dict | None = None
+    forced_final_turn: bool = False
+    fallback: bool = False
+
+
+def analyze_incident(incident_id: int, db: Session, on_event=None, engine: str = "claude") -> dict:
+    """Investigate one incident and persist the diagnosis with its evidence.
+
+    `engine` is "claude" (the tool-use loop below) or "replay" (no model).
+    `on_event` (optional) receives dict events as the work happens (narration
+    and tool calls), so callers can relay them to a UI (see streams.py).
     """
+    from . import autopilot  # it imports this module
+
     emit = on_event or (lambda event: None)
     incident = db.get(Incident, incident_id)
     if incident is None:
         raise LookupError(f"Incident {incident_id} not found")
+
+    started, started_at = time.monotonic(), datetime.now(UTC)
+    state = RunState()
+    if engine == "replay":
+        outcome = autopilot.investigate(incident, state, emit)
+    else:
+        try:
+            outcome = _claude_loop(incident, state, emit)
+        except anthropic.APIError as exc:
+            # The evidence so far still stands, and the replay needs no model.
+            logger.warning("Model call failed for %s: %s", incident.external_id, exc)
+            emit({"type": "notice", "text": "The model is unavailable. Continuing without it."})
+            engine, state = "replay", RunState()
+            outcome = autopilot.investigate(incident, state, emit)
+
+    finished_at = datetime.now(UTC)
+    evidence = {
+        "engine": engine,
+        "model": outcome.model,
+        "started_at": iso_z(started_at),
+        "finished_at": iso_z(finished_at),
+        "duration_ms": round((time.monotonic() - started) * 1000),
+        "iterations": outcome.iterations,
+        "usage": outcome.usage,
+        "forced_final_turn": outcome.forced_final_turn,
+        "fallback": outcome.fallback,
+        "symptom_onset": state.symptom_onset,
+        "tool_calls": state.tool_calls,
+        "validation_rejections": state.rejections,
+    }
+    store_diagnosis(db, incident, outcome.diagnosis, evidence, finished_at.replace(tzinfo=None))
+    post_to_slack(incident.advisory_text)
+    db.commit()
+    db.refresh(incident)
+    return outcome.diagnosis
+
+
+def store_diagnosis(
+    db: Session, incident: Incident, diagnosis: dict, evidence: dict, when: datetime
+) -> None:
+    """Save the result, and keep a reproduced failure as a guard for future changes."""
+    incident.status = "diagnosed"
+    incident.diagnosis_json = json.dumps(diagnosis)
+    incident.evidence_json = json.dumps(evidence)
+    incident.diagnosed_at = when
+    # The Slack-style advisory is pure formatting, no extra API call.
+    incident.advisory_text = format_advisory_post(diagnosis, incident)
+    if experiment.has_replica(incident.service, incident.repo):
+        known = db.query(Guard).filter_by(service=incident.service).first()
+        if known is None and experiment.get(incident.service)["status"] == "reproduced":
+            db.add(Guard(
+                service=incident.service, incident_external_id=incident.external_id, created_at=when
+            ))
+
+
+def _claude_loop(incident: Incident, state: RunState, emit) -> Outcome:
+    """The tool-use loop: Claude investigates until it submits or runs out of turns."""
+    from . import autopilot
 
     anchor = incident.detected_at.replace(tzinfo=UTC)
     client = get_client()
@@ -581,15 +815,13 @@ def analyze_incident(incident_id: int, db: Session, on_event=None) -> dict:
         }
     ]
 
-    started = time.monotonic()
-    started_at = datetime.now(UTC)
     usage = {
         "input_tokens": 0,
         "output_tokens": 0,
         "cache_read_input_tokens": 0,
         "cache_creation_input_tokens": 0,
     }
-    state = RunState()
+    replica = incident.service if experiment.has_replica(incident.service, incident.repo) else None
     diagnosis: dict | None = None
     forced_final_turn = False
     nudged = False
@@ -610,7 +842,7 @@ def analyze_incident(incident_id: int, db: Session, on_event=None) -> dict:
             "system": [
                 {"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}
             ],
-            "tools": TOOL_DEFINITIONS,
+            "tools": tool_definitions(),
             "messages": messages,
         }
         if final_turn and can_force:
@@ -642,6 +874,9 @@ def analyze_incident(incident_id: int, db: Session, on_event=None) -> dict:
             response = stream.get_final_message()
         _add_usage(usage, response.usage)
 
+        if response.stop_reason == "refusal":
+            emit({"type": "notice", "text": "The model declined to continue."})
+            break
         tool_use_blocks = [b for b in response.content if b.type == "tool_use"]
         messages.append({"role": "assistant", "content": response.content})
         if not tool_use_blocks:
@@ -658,7 +893,7 @@ def analyze_incident(incident_id: int, db: Session, on_event=None) -> dict:
             emit({"type": "tool_call", "id": block.id, "tool": block.name, "input": block.input})
 
             if block.name == "submit_diagnosis":
-                candidate, problems = validate_diagnosis(block.input, state)
+                candidate, problems = validate_diagnosis(block.input, state, replica)
                 if problems and not final_turn:
                     state.rejections.append({"submitted": block.input, "problems": problems})
                     emit({"type": "diagnosis_rejected", "id": block.id, "problems": problems})
@@ -683,29 +918,7 @@ def analyze_incident(incident_id: int, db: Session, on_event=None) -> dict:
                 )
                 continue
 
-            t0 = time.monotonic()
-            content, is_error = _execute_tool(block.name, block.input, anchor=anchor)
-            output = _parse_output(content, is_error)
-            state.record(block.name, output, is_error)
-            state.tool_calls.append(
-                {
-                    "id": block.id,
-                    "name": block.name,
-                    "input": block.input,
-                    "output": output,
-                    "is_error": is_error,
-                    "duration_ms": round((time.monotonic() - t0) * 1000),
-                }
-            )
-            emit(
-                {
-                    "type": "tool_result",
-                    "id": block.id,
-                    "tool": block.name,
-                    "is_error": is_error,
-                    "summary": _summarize_tool_result(block.name, content, is_error),
-                }
-            )
+            content, is_error = call_tool(state, emit, block.id, block.name, block.input, anchor)
             tool_results.append(
                 {
                     "type": "tool_result",
@@ -724,35 +937,10 @@ def analyze_incident(incident_id: int, db: Session, on_event=None) -> dict:
 
     fallback = diagnosis is None
     if fallback:
-        diagnosis = _fallback_diagnosis(state)
+        # A finished replay is a better answer than a placeholder.
+        diagnosis = autopilot.conclude(incident, state) if state.replay else _fallback_diagnosis(state)
         emit({"type": "diagnosis", "id": None, "diagnosis": diagnosis, "fallback": True})
-
-    finished_at = datetime.now(UTC)
-    evidence = {
-        "model": model,
-        "started_at": iso_z(started_at),
-        "finished_at": iso_z(finished_at),
-        "duration_ms": round((time.monotonic() - started) * 1000),
-        "iterations": iterations,
-        "usage": usage,
-        "forced_final_turn": forced_final_turn,
-        "fallback": fallback,
-        "symptom_onset": state.symptom_onset,
-        "tool_calls": state.tool_calls,
-        "validation_rejections": state.rejections,
-    }
-
-    incident.status = "diagnosed"
-    incident.diagnosis_json = json.dumps(diagnosis)
-    incident.evidence_json = json.dumps(evidence)
-    incident.diagnosed_at = finished_at.replace(tzinfo=None)
-    # Generate the Slack-style advisory from the diagnosis (pure formatting,
-    # no extra API call). Delivered to Slack only if a webhook is configured.
-    incident.advisory_text = format_advisory_post(diagnosis, incident)
-    post_to_slack(incident.advisory_text)
-    db.commit()
-    db.refresh(incident)
-    return diagnosis
+    return Outcome(diagnosis, model, iterations, usage, forced_final_turn, fallback)
 
 
 # --- postmortem ------------------------------------------------------------
@@ -809,7 +997,9 @@ def _evidence_summary(incident: Incident) -> dict:
     return summary
 
 
-def generate_postmortem(incident_id: int, db: Session, on_event=None) -> str:
+def generate_postmortem(
+    incident_id: int, db: Session, on_event=None, engine: str = "claude"
+) -> str:
     """Draft a postmortem for a diagnosed incident and mark it resolved.
 
     Streams the markdown via `on_event` (optional) so callers can relay it to a
@@ -828,6 +1018,30 @@ def generate_postmortem(incident_id: int, db: Session, on_event=None) -> str:
     # timeline, but don't persist it until the draft is in hand.
     resolved_at = utcnow_naive()
 
+    emit({"type": "start", "incident": incident.external_id})
+    if engine == "claude":
+        try:
+            markdown = _claude_postmortem(incident, resolved_at, emit)
+        except anthropic.APIError as exc:
+            logger.warning("Postmortem model call failed: %s", exc)
+            engine = "replay"
+    if engine == "replay":
+        from . import autopilot
+
+        markdown = autopilot.postmortem(incident, resolved_at)
+        emit({"type": "text", "text": markdown})
+
+    # Draft succeeded — now commit the resolution and the postmortem together.
+    incident.status = "resolved"
+    incident.resolved_at = resolved_at
+    incident.postmortem_markdown = markdown
+    db.commit()
+    db.refresh(incident)
+    emit({"type": "postmortem", "markdown": markdown})
+    return markdown
+
+
+def _claude_postmortem(incident: Incident, resolved_at: datetime, emit) -> str:
     record = json.dumps(
         {
             "external_id": incident.external_id,
@@ -845,8 +1059,6 @@ def generate_postmortem(incident_id: int, db: Session, on_event=None) -> str:
         },
         indent=2,
     )
-
-    emit({"type": "start", "incident": incident.external_id})
 
     parts: list[str] = []
     with get_client().messages.stream(
@@ -874,12 +1086,4 @@ def generate_postmortem(incident_id: int, db: Session, on_event=None) -> str:
         raise RuntimeError(
             f"Postmortem generation returned no text (stop_reason={response.stop_reason!r})"
         )
-
-    # Draft succeeded — now commit the resolution and the postmortem together.
-    incident.status = "resolved"
-    incident.resolved_at = resolved_at
-    incident.postmortem_markdown = markdown
-    db.commit()
-    db.refresh(incident)
-    emit({"type": "postmortem", "markdown": markdown})
     return markdown

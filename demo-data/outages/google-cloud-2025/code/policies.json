@@ -1,0 +1,4 @@
+[
+  {"project": "shop", "blocked": false, "max_request_cost": 10, "quota": {"limit": 1000}},
+  {"project": "maps", "blocked": false, "max_request_cost": 10, "quota": {"limit": 5000}}
+]

@@ -28,6 +28,8 @@ from .timeutil import iso_z, parse_ts
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEMO_DATA_DIR = REPO_ROOT / "demo-data"
 RUNBOOKS_DIR = REPO_ROOT / "runbooks"
+# Incidents generated from a repo and its traces, one folder per service.
+CAPTURED_DIR = DEMO_DATA_DIR / "captured"
 
 GITHUB_API = "https://api.github.com"
 # Per-file patch excerpt size and how many files to include per commit, so a
@@ -42,8 +44,23 @@ _parse_ts = parse_ts
 _iso_z = iso_z
 
 
+def captured(part: str) -> dict:
+    """One part of every generated incident, by service (or repo, for commits)."""
+    out = {}
+    for path in sorted(CAPTURED_DIR.glob("*/capture.json")):
+        bundle = json.loads(path.read_text())
+        out[bundle["scenario"]["repo"] if part == "commits" else path.parent.name] = bundle[part]
+    return out
+
+
 def _load(name: str) -> dict | list:
-    return json.loads((DEMO_DATA_DIR / name).read_text())
+    """A fixture file, with the generated incidents added to it."""
+    data, part = json.loads((DEMO_DATA_DIR / name).read_text()), name.removesuffix(".json")
+    if part in ("commits", "metrics", "traffic"):
+        return {**data, **captured(part)}
+    if part == "incidents":
+        return [*data, *captured("incident").values()]
+    return data
 
 
 def _anchor_delta(reference: datetime, anchor: datetime | None) -> timedelta:
@@ -470,6 +487,15 @@ def known_services() -> dict[str, dict]:
     }
 
 
+def onset_level(baseline_error: float) -> float:
+    """The error rate that counts as "well above baseline".
+
+    3x baseline, but at least 1 percentage point over, so a low baseline (0.4%)
+    doesn't flag on ordinary noise.
+    """
+    return max(baseline_error * 3, baseline_error + 1.0)
+
+
 def get_service_metrics(service: str, anchor: datetime | None = None) -> dict:
     """Error-rate / latency / traffic time series around the incident window.
 
@@ -506,9 +532,7 @@ def get_service_metrics(service: str, anchor: datetime | None = None) -> dict:
 
     baseline = profile.get("baseline", {})
     baseline_error = baseline.get("error_rate_pct", 0.0)
-    # "Well above baseline" = 3x baseline, but at least 1 percentage point over,
-    # so a low baseline (0.4%) doesn't flag on ordinary noise.
-    onset_threshold = max(baseline_error * 3, baseline_error + 1.0)
+    onset_threshold = onset_level(baseline_error)
 
     points: list[dict] = []
     symptom_onset: dict | None = None

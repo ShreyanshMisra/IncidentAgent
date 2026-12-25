@@ -1,0 +1,130 @@
+{
+ "id": "aws-dynamodb-2025",
+ "company": "AWS",
+ "title": "Two robots raced to update DNS, and the record vanished",
+ "date": "2025-10-20",
+ "start": "2025-10-20T06:48:00Z",
+ "sources": [
+  {
+   "title": "Summary of the Amazon DynamoDB Service Disruption in us-east-1",
+   "url": "https://aws.amazon.com/message/101925/"
+  }
+ ],
+ "basis": "Public report",
+ "basis_detail": "AWS published a detailed description and no code. The code is ours, written to follow it step by step.",
+ "summary": "DynamoDB's address in us-east-1 lost all its IP addresses. The automation couldn't put them back, and operators restored them by hand.",
+ "finding": "All three parts are needed, and the timing has to be just right. A delay that's too short or too long does no harm.",
+ "measure": "DNS lookups that come back empty",
+ "params": {
+  "delay_minutes": 8,
+  "seed": 2
+ },
+ "factors": [
+  {
+   "id": "slow-enactor",
+   "short": "the delay",
+   "kind": "condition",
+   "label": "One enactor is badly delayed",
+   "detail": "It picks up a plan, then gets stuck retrying while newer plans go out."
+  },
+  {
+   "id": "stale-check",
+   "short": "the stale check",
+   "kind": "weakness",
+   "label": "\"Is my plan newer?\" is asked only once",
+   "detail": "The answer is out of date by the time the slow enactor writes.",
+   "edits": [
+    {
+     "path": "enactor.py",
+     "old": "    plan = max(plans)\n    for",
+     "new": "    plan = max(plans)\n    if plan <= dns.active[endpoints[0]]:\n        return\n    for"
+    },
+    {
+     "path": "enactor.py",
+     "old": "        if plan <= dns.active[endpoint]:\n            continue\n",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "id": "blind-cleanup",
+   "short": "the blind clean-up",
+   "kind": "weakness",
+   "label": "Clean-up deletes plans still in use",
+   "detail": "It goes by age alone, so it removes the plan the endpoint now points at.",
+   "edits": [
+    {
+     "path": "enactor.py",
+     "old": "        if old in dns.active.values():\n            continue\n",
+     "new": ""
+    }
+   ]
+  }
+ ],
+ "facts": [
+  {
+   "id": "old-plan",
+   "says": "The delayed enactor overwrote the newer plan with a much older one"
+  },
+  {
+   "id": "empty",
+   "says": "Deleting that plan immediately removed all IP addresses for the regional endpoint"
+  },
+  {
+   "id": "stuck",
+   "says": "The inconsistent state prevented later updates by any enactor, until operators stepped in"
+  }
+ ],
+ "fixes": [
+  {
+   "title": "Check the plan's age again at every write",
+   "source": "AWS said it would fix the race",
+   "edits": [
+    {
+     "path": "enactor.py",
+     "old": "        wait_for_turn(endpoint)  # may be blocked by another enactor and have to retry\n",
+     "new": "        wait_for_turn(endpoint)  # may be blocked by another enactor and have to retry\n        if plan <= dns.active[endpoint]:\n            continue\n"
+    }
+   ]
+  },
+  {
+   "title": "Never delete a plan an endpoint points at",
+   "source": "Ours",
+   "edits": [
+    {
+     "path": "enactor.py",
+     "old": "        del plans[old]",
+     "new": "        if old not in dns.active.values():\n            del plans[old]"
+    }
+   ]
+  }
+ ],
+ "sweep": {
+  "param": "delay_minutes",
+  "label": "How many minutes the enactor is delayed",
+  "unit": "",
+  "measure": "Runs in which DNS breaks",
+  "values": [
+   2,
+   4,
+   5,
+   6,
+   7,
+   8,
+   9,
+   10,
+   12,
+   15,
+   20
+  ],
+  "params": {
+   "tries": 400
+  },
+  "note": "Each point is 400 runs with different timing. Too short, and the plan isn't old enough to be deleted. Too long, and it's already gone before it can be written."
+ },
+ "limits": [
+  "AWS doesn't publish how often plans are made or how many are kept. We use one a minute and keep five, so the minutes are ours and only the shape carries over.",
+  "We picked a run in which the timing lines up. The chart shows how rarely that happens.",
+  "The later EC2 and load balancer failures aren't modelled."
+ ]
+}

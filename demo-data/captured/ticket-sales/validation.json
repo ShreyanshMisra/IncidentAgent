@@ -1,0 +1,106 @@
+{
+ "about": "The same service was then run for real, with real FastAPI, httpx and SQLAlchemy, leaving out one part or changing how often pricing hangs.",
+ "unseen_note": "These predictions were saved before the runs they predict. 2 of 5 fell inside the predicted range. The furthest was 1.4 points outside.",
+ "rows": [
+  {
+   "label": "Everything, as it happened",
+   "predicted": [
+    79.37,
+    79.37
+   ],
+   "measured": [
+    79.52,
+    86.52
+   ],
+   "unseen": false
+  },
+  {
+   "label": "Without 9081983",
+   "predicted": [
+    0.0,
+    0.0
+   ],
+   "measured": [
+    0.0
+   ],
+   "unseen": false
+  },
+  {
+   "label": "Without 1c61762",
+   "predicted": [
+    0.0,
+    0.0
+   ],
+   "measured": [
+    0.0
+   ],
+   "unseen": false
+  },
+  {
+   "label": "Without the slow pricing service",
+   "predicted": [
+    0.0,
+    0.0
+   ],
+   "measured": [
+    0.0
+   ],
+   "unseen": false
+  },
+  {
+   "label": "25% of pricing calls hang",
+   "predicted": [
+    0.57,
+    0.72
+   ],
+   "measured": [
+    0.61
+   ],
+   "unseen": true
+  },
+  {
+   "label": "35% of pricing calls hang",
+   "predicted": [
+    1.76,
+    2.11
+   ],
+   "measured": [
+    2.28
+   ],
+   "unseen": true
+  },
+  {
+   "label": "40% of pricing calls hang",
+   "predicted": [
+    2.91,
+    3.35
+   ],
+   "measured": [
+    2.89
+   ],
+   "unseen": true
+  },
+  {
+   "label": "45% of pricing calls hang",
+   "predicted": [
+    48.72,
+    57.31
+   ],
+   "measured": [
+    56.46
+   ],
+   "unseen": true
+  },
+  {
+   "label": "70% of pricing calls hang",
+   "predicted": [
+    95.0,
+    95.89
+   ],
+   "measured": [
+    97.3
+   ],
+   "unseen": true
+  }
+ ]
+}

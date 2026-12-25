@@ -1,0 +1,36 @@
+{
+ "made_at": "2026-12-25T18:37:09Z",
+ "note": "Error rates the replay gave with four seeds, saved before the service was run at these hang shares.",
+ "predictions": {
+  "0.25": [
+   0.69,
+   0.57,
+   0.72,
+   0.69
+  ],
+  "0.35": [
+   2.0,
+   1.94,
+   1.76,
+   2.11
+  ],
+  "0.4": [
+   3.35,
+   2.93,
+   2.91,
+   3.13
+  ],
+  "0.45": [
+   49.81,
+   57.31,
+   51.81,
+   48.72
+  ],
+  "0.7": [
+   95.52,
+   95.87,
+   95.89,
+   95.0
+  ]
+ }
+}

@@ -1,0 +1,102 @@
+{
+ "id": "chatgpt-2023",
+ "company": "OpenAI",
+ "title": "ChatGPT showed people each other's data",
+ "date": "2023-03-20",
+ "start": "2023-03-20T08:00:00Z",
+ "sources": [
+  {
+   "title": "March 20 ChatGPT outage: Here's what happened",
+   "url": "https://openai.com/index/march-20-chatgpt-outage/"
+  },
+  {
+   "title": "redis-py 4.5.3 release notes",
+   "url": "https://github.com/redis/redis-py/releases/tag/v4.5.3"
+  }
+ ],
+ "basis": "Real library",
+ "basis_detail": "This runs the real redis-py from that week, 4.5.1, over real sockets. Only the app and the small Redis server are ours.",
+ "summary": "A bug in the redis-py library could give one user's cached data to another. A server change that cancelled more requests set it off.",
+ "finding": "The library bug and the cancelled requests are both needed. If 1 request in 1,000 is cancelled, roughly 1 in 15 of the others goes wrong.",
+ "measure": "Requests that fail or get someone else's data",
+ "params": {
+  "cancel_share": 0.001
+ },
+ "factors": [
+  {
+   "id": "cancellations",
+   "short": "the cancellations",
+   "kind": "change",
+   "label": "More requests are cancelled midway",
+   "detail": "OpenAI's server change at 1 a.m. Pacific. Here, 1 request in 1,000 is dropped while Redis is answering."
+  },
+  {
+   "id": "redis-bug",
+   "short": "the redis-py bug",
+   "kind": "weakness",
+   "label": "The bug in redis-py 4.5.1",
+   "detail": "A cancelled request goes back to the pool with its answer unread. The next caller gets it.",
+   "edits": [
+    {
+     "path": "requirements.txt",
+     "old": "redis==4.5.3",
+     "new": "redis==4.5.1"
+    }
+   ]
+  }
+ ],
+ "facts": [
+  {
+   "id": "errors",
+   "says": "In most cases, this results in an unrecoverable server error"
+  },
+  {
+   "id": "wrong-user",
+   "says": "In some cases the data matches the expected type and appears valid, even if it belongs to another user"
+  }
+ ],
+ "fixes": [
+  {
+   "title": "Upgrade to redis-py 4.5.3",
+   "source": "The real fix",
+   "edits": [
+    {
+     "path": "requirements.txt",
+     "old": "redis==4.5.1",
+     "new": "redis==4.5.3"
+    }
+   ]
+  },
+  {
+   "title": "Check the record belongs to the user",
+   "source": "Done by OpenAI",
+   "note": "No one sees another person's data any more. The mixed-up answers turn into errors.",
+   "edits": [
+    {
+     "path": "account.py",
+     "old": "    return record\n",
+     "new": "    if record[\"user\"] != user_id:\n        raise LookupError(\"the cache answered for someone else\")\n    return record\n"
+    }
+   ]
+  }
+ ],
+ "sweep": {
+  "param": "cancel_share",
+  "label": "Requests cancelled midway",
+  "unit": "%",
+  "measure": "Requests that fail or get someone else's data",
+  "values": [
+   0,
+   0.0005,
+   0.001,
+   0.005,
+   0.02
+  ],
+  "actual": 0.001,
+  "note": "One cancelled request leaves its connection one answer behind, so everyone who uses it afterwards gets the wrong one."
+ },
+ "limits": [
+  "OpenAI didn't say what its server change was or how many requests it cancelled. The 1 in 1,000 is ours.",
+  "How often a mix-up shows data and how often it's an error depends on the mix of requests, which is also ours. In our mix, wrong data is slightly more common. OpenAI said errors were."
+ ]
+}

@@ -53,6 +53,13 @@ export const api = {
   listIncidents: () => request("/incidents"),
   getIncident: (id) => request(`/incidents/${id}`),
   getEvidence: (id) => request(`/incidents/${id}/evidence`),
+  getExperiment: (id) => request(`/incidents/${id}/experiment`),
+  listOutages: () => request("/outages"),
+  getOutage: (id) => request(`/outages/${id}`),
+  listGuards: () => request("/guards"),
+  listChanges: () => request("/changes"),
+  getReplicaFiles: (service) => request(`/replicas/${service}/files`),
+  checkChange: (body) => request("/gate", { method: "POST", body: JSON.stringify(body) }),
   listTemplates: () => request("/templates"),
   listServices: () => request("/services"),
   createIncident: (body) =>
@@ -80,14 +87,19 @@ export function formatTime(iso) {
   });
 }
 
-export function formatClock(iso) {
+export function formatClock(iso, seconds = false) {
   if (!iso) return "";
   return new Date(iso).toLocaleTimeString(undefined, {
     hour: "2-digit",
     minute: "2-digit",
+    second: seconds ? "2-digit" : undefined,
     timeZone: "UTC",
     hour12: false,
   });
+}
+
+export function formatDate(iso) {
+  return new Date(iso).toLocaleDateString(undefined, { dateStyle: "long", timeZone: "UTC" });
 }
 
 export function relativeTime(iso) {
@@ -99,4 +111,9 @@ export function relativeTime(iso) {
   const hours = Math.round(mins / 60);
   if (hours < 48) return `${hours}h ago`;
   return `${Math.round(hours / 24)}d ago`;
+}
+
+/** 9.77 -> "9.8%". Keeps one decimal so close results stay comparable. */
+export function pct(value) {
+  return value == null ? "–" : `${value.toFixed(1)}%`;
 }

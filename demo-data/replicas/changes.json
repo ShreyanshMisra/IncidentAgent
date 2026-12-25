@@ -1,0 +1,84 @@
+[
+  {
+    "id": "gateway-timeout-env",
+    "service": "checkout-service",
+    "title": "Read the gateway timeout from the environment",
+    "author": "coding agent",
+    "description": "Lets ops tune the timeout without a deploy.",
+    "edits": [
+      {"path": "src/payments/config.py", "old": "GATEWAY_URL =", "new": "import os\n\nGATEWAY_URL ="},
+      {"path": "src/payments/config.py", "old": "GATEWAY_TIMEOUT_S = 2.0\n", "new": "\n\ndef _seconds(name):\n    raw = os.environ.get(name)\n    return float(raw) if raw else None\n\n\nGATEWAY_TIMEOUT_S = _seconds(\"GATEWAY_TIMEOUT_S\")\n"}
+    ]
+  },
+  {
+    "id": "three-d-secure",
+    "service": "checkout-service",
+    "title": "Allow 75 seconds for 3-D Secure challenges",
+    "author": "payments team",
+    "description": "Some banks make the shopper approve on their phone.",
+    "edits": [
+      {"path": "src/payments/config.py", "old": "GATEWAY_TIMEOUT_S = 2.0", "new": "# 3-D Secure challenges can take over a minute.\nGATEWAY_TIMEOUT_S = 75.0"}
+    ]
+  },
+  {
+    "id": "cart-size",
+    "service": "checkout-service",
+    "title": "Return the item count with the confirmation",
+    "author": "web team",
+    "description": "The confirmation page shows how many items were bought.",
+    "edits": [
+      {"path": "src/api/checkout_confirm.py", "old": "\"auth\": result[\"auth_id\"]}", "new": "\"auth\": result[\"auth_id\"],\n            \"items\": len(order.items)}"}
+    ]
+  },
+  {
+    "id": "drop-old-secret",
+    "service": "payments-webhooks",
+    "title": "Stop reading the previous signing secret",
+    "author": "security team",
+    "description": "Clean-up after the July rotation.",
+    "edits": [
+      {"path": "src/webhooks/verify.py", "old": "SECRETS = [os.environ[\"WEBHOOK_SECRET_CURRENT\"], os.environ[\"WEBHOOK_SECRET_PREVIOUS\"]]", "new": "SECRETS = [os.environ[\"WEBHOOK_SECRET_CURRENT\"]]"}
+    ]
+  },
+  {
+    "id": "personal-hero",
+    "service": "storefront-api",
+    "title": "Personalise the home page hero",
+    "author": "growth team",
+    "description": "Each visitor sees their own offer, so the page can't be shared from cache.",
+    "edits": [
+      {"path": "src/app.py", "old": "cache_for=30, ", "new": ""}
+    ]
+  },
+  {
+    "id": "narrow-except",
+    "service": "shipping-quotes",
+    "title": "Only fall back to table rates on a timeout",
+    "author": "coding agent",
+    "description": "Catching every HTTP error hides real bugs.",
+    "edits": [
+      {"path": "src/quotes.py", "old": "except httpx.HTTPError:", "new": "except httpx.TimeoutException:"}
+    ]
+  },
+  {
+    "id": "bulk-discount",
+    "service": "broken-checkout",
+    "title": "Show how many more items unlock the bulk price",
+    "author": "coding agent",
+    "description": "Adds a nudge to each cart line.",
+    "edits": [
+      {"path": "app.py", "old": "        total += line_total\n", "new": "        total += line_total\n        bundles = 10 // qty\n"},
+      {"path": "app.py", "old": "                \"qty\": qty,\n", "new": "                \"qty\": qty,\n                \"bundles_to_discount\": bundles,\n"}
+    ]
+  },
+  {
+    "id": "patient-pricing",
+    "service": "ticket-sales",
+    "title": "Wait longer for prices so fewer are missing",
+    "author": "coding agent",
+    "description": "About one page in 50 shows no price when pricing is slow.",
+    "edits": [
+      {"path": "src/pricing.py", "old": "TIMEOUT_S = 1.0", "new": "TIMEOUT_S = 3.5"}
+    ]
+  }
+]

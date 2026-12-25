@@ -15,10 +15,10 @@ services:
     # single instance. Render's free plan is single-instance already.
     numInstances: 1
     envVars:
-      # Required — set the real value in the dashboard (never commit it).
+      # Optional. Without it, investigations run on replays alone, at no cost.
       - key: ANTHROPIC_API_KEY
         sync: false
-      # Recommended — gates the money-spending endpoints behind a passcode.
+      # Recommended with a key: only visitors with the passcode spend model budget.
       - key: DEMO_PASSCODE
         sync: false
       # Required for the webhooks: in production an unset secret disables the
@@ -31,7 +31,7 @@ services:
       - key: GITHUB_TOKEN
         sync: false
       - key: ANTHROPIC_MODEL
-        value: claude-sonnet-4-6
+        value: claude-haiku-5-5
       - key: ENVIRONMENT
         value: production
       # Spend guards (see backend/app/ratelimit.py).

@@ -3,23 +3,22 @@ import { openStream } from "../api";
 import { Markdown } from "./Markdown";
 
 const TOOL_LABELS = {
-  get_service_metrics: "Pulling service metrics",
-  get_recent_commits: "Checking recent commits",
+  get_service_metrics: "Reading metrics",
+  get_recent_commits: "Reading recent commits",
+  replay_incident: "Replaying the outage",
+  test_fix: "Testing a fix",
   search_runbooks: "Searching runbooks",
-  estimate_impact: "Estimating user impact",
-  submit_diagnosis: "Writing up the diagnosis",
+  estimate_impact: "Estimating impact",
+  submit_diagnosis: "Writing up the cause",
 };
 
 function toolDetail(tool, input) {
   if (!input) return null;
   if (tool === "get_service_metrics") return input.service;
   if (tool === "get_recent_commits")
-    return `${input.repo} · last ${input.window_minutes} min`;
-  if (tool === "search_runbooks") return `“${input.query}”`;
-  if (tool === "estimate_impact")
-    return `${input.service} · ${(input.error_rate * 100).toFixed(1)}% vs ${(
-      input.baseline_error_rate * 100
-    ).toFixed(1)}% baseline · ${input.window_minutes} min window`;
+    return `${input.repo}, last ${Math.round(input.window_minutes / 60)} hours`;
+  if (tool === "replay_incident") return input.service;
+  if (tool === "test_fix") return input.title;
   return null;
 }
 
@@ -33,7 +32,7 @@ function reduce(entries, event) {
     case "start":
       // A (re)started stream replays from the beginning: start clean so a
       // reconnect never duplicates entries.
-      return [{ kind: "meta", text: `Agent started (${event.model}) on ${event.incident}` }];
+      return [];
     case "text":
       if (last?.kind === "text") next[next.length - 1] = { ...last, text: last.text + event.text };
       else next.push({ kind: "text", text: event.text });
@@ -41,6 +40,11 @@ function reduce(entries, event) {
     case "notice":
       next.push({ kind: "meta", text: event.text });
       return next;
+    case "lab_progress": {
+      const i = next.findLastIndex((e) => e.kind === "tool" && e.state === "running");
+      if (i >= 0) next[i] = { ...next[i], summary: `${event.done} of ${event.total} replays` };
+      return next;
+    }
     case "tool_call_started":
       if (byId(event.id) < 0)
         next.push({
@@ -66,13 +70,13 @@ function reduce(entries, event) {
     }
     case "diagnosis_rejected": {
       const i = byId(event.id);
-      const summary = `rejected by grounding check: ${event.problems.join(" ")}`;
+      const summary = `Rejected: ${event.problems.join(" ")}`;
       if (i >= 0) next[i] = { ...next[i], state: "error", summary };
       return next;
     }
     case "diagnosis": {
       const i = event.id ? byId(event.id) : -1;
-      const summary = event.fallback ? "no diagnosis submitted; stored a low-confidence placeholder" : "diagnosis ready";
+      const summary = event.fallback ? "The model didn't finish, so this uses what it had found" : "Done";
       if (i >= 0) next[i] = { ...next[i], state: "done", summary };
       else next.push({ kind: "meta", text: summary });
       return next;
@@ -112,7 +116,7 @@ export function AgentStream({ incidentId, onDone, onError }) {
       // after it, so transient drops self-heal. Only surface terminal failures
       // (e.g. a 429 rate limit or 401, which close the stream).
       if (!doneRef.current && source.readyState === EventSource.CLOSED) {
-        onError("Couldn't start the agent (rate limit, auth, or server unavailable).");
+        onError("Couldn't start the investigation. You may have hit the hourly limit. Try again later.");
       }
     };
 
@@ -125,38 +129,23 @@ export function AgentStream({ incidentId, onDone, onError }) {
   }, [entries]);
 
   return (
-    <div className="agent-working">
-      <div className="agent-working-title">
-        <span className="pulse-ring" />
-        Agent is investigating · live
-      </div>
-      <div className="agent-feed" ref={feedRef}>
-        {entries.length === 0 && <div className="agent-feed-waiting">connecting to agent…</div>}
+    <section className="block" aria-live="polite">
+      <h2>Investigating</h2>
+      <div className="feed" ref={feedRef}>
+        {entries.length === 0 && <p className="muted">Starting</p>}
         {entries.map((entry, i) => {
           const key = entry.id ?? `${entry.kind}-${i}`;
-          if (entry.kind === "meta")
-            return (
-              <div key={key} className="feed-meta">
-                {entry.text}
-              </div>
-            );
-          if (entry.kind === "text") return <Markdown key={key} source={entry.text} className="feed-text" />;
+          if (entry.kind === "meta") return <p key={key} className="muted">{entry.text}</p>;
+          if (entry.kind === "text") return <Markdown key={key} source={entry.text} />;
           return (
-            <div key={key} className={`feed-tool feed-tool-${entry.state}`}>
-              <span className="agent-step-icon">
-                {entry.state === "running" ? <span className="spinner" /> : entry.state === "error" ? "✕" : "✓"}
-              </span>
-              <div className="feed-tool-body">
-                <div className="feed-tool-label">
-                  {entry.label}
-                  {entry.detail && <span className="feed-tool-detail"> · {entry.detail}</span>}
-                </div>
-                {entry.summary && <div className="feed-tool-summary">{entry.summary}</div>}
-              </div>
+            <div key={key} className={`feed-tool feed-${entry.state}`}>
+              <strong>{entry.label}</strong>
+              {entry.detail && <span className="muted"> {entry.detail}</span>}
+              {entry.summary && <p>{entry.summary}</p>}
             </div>
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }

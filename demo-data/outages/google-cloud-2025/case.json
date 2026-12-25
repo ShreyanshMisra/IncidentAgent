@@ -1,0 +1,129 @@
+{
+ "id": "google-cloud-2025",
+ "company": "Google Cloud",
+ "title": "A blank field crashed the policy checker everywhere",
+ "date": "2025-06-12",
+ "start": "2025-06-12T17:45:00Z",
+ "sources": [
+  {
+   "title": "Google Cloud incident report, 12 June 2025",
+   "url": "https://status.cloud.google.com/incidents/ow5i3PPK96RduMcb1SsW"
+  }
+ ],
+ "basis": "Public report",
+ "basis_detail": "Google published a description and no code. The code is ours, written to follow it.",
+ "summary": "A policy with blank fields reached every region within seconds and hit a new code path that couldn't handle it. API requests failed worldwide.",
+ "finding": "The new check and the blank policy caused the crash. Restarting without backoff didn't, but it's why a big region couldn't recover.",
+ "measure": "Policy checkers that are down",
+ "params": {
+  "tasks": 300
+ },
+ "factors": [
+  {
+   "id": "quota-check",
+   "short": "the new check",
+   "kind": "change",
+   "label": "A new quota check, with no error handling",
+   "detail": "Shipped on May 29. Nothing exercised it until a policy used the new fields.",
+   "edits": [
+    {
+     "path": "service_control.py",
+     "old": "    return request.cost <= policy[\"max_request_cost\"]",
+     "new": "    if policy[\"quota\"][\"limit\"] <= 0:\n        return False\n    return request.cost <= policy[\"max_request_cost\"]"
+    }
+   ]
+  },
+  {
+   "id": "blank-policy",
+   "short": "the blank policy",
+   "kind": "change",
+   "label": "A policy with blank fields",
+   "detail": "Inserted at 10:45 PDT and copied to every region within seconds.",
+   "edits": [
+    {
+     "path": "policies.json",
+     "old": "\"quota\": {\"limit\": 5000}}\n",
+     "new": "\"quota\": {\"limit\": 5000}},\n  {\"project\": \"new\", \"blocked\": false, \"max_request_cost\": 10, \"quota\": null}\n"
+    }
+   ]
+  },
+  {
+   "id": "no-backoff",
+   "short": "instant restarts",
+   "kind": "weakness",
+   "label": "Crashed tasks restart at once",
+   "detail": "Without randomized exponential backoff, they all read the policy database together.",
+   "edits": [
+    {
+     "path": "startup.py",
+     "old": "    return luck.uniform(0.5, 1.0) * min(600, 2 ** attempt)",
+     "new": "    return 1.0"
+    }
+   ]
+  }
+ ],
+ "facts": [
+  {
+   "id": "dormant",
+   "says": "The failing code path was never exercised during the rollout"
+  },
+  {
+   "id": "crash",
+   "says": "The null pointer caused the binary to crash, over and over"
+  },
+  {
+   "id": "fast",
+   "says": "The policy was replicated globally within seconds"
+  },
+  {
+   "id": "herd",
+   "says": "In us-central1, restarting tasks overloaded the database, and Google had to throttle them"
+  }
+ ],
+ "fixes": [
+  {
+   "title": "Handle a policy with no quota",
+   "source": "The missing error handling",
+   "edits": [
+    {
+     "path": "service_control.py",
+     "old": "policy[\"quota\"][\"limit\"] <= 0",
+     "new": "policy[\"quota\"] and policy[\"quota\"][\"limit\"] <= 0"
+    }
+   ]
+  },
+  {
+   "title": "Back off before restarting",
+   "source": "Google's stated plan",
+   "note": "It doesn't stop the crash. The region recovers soon after the 40-minute red button instead of never.",
+   "edits": [
+    {
+     "path": "startup.py",
+     "old": "    return 1.0",
+     "new": "    return luck.uniform(0.5, 1.0) * min(600, 2 ** attempt)"
+    }
+   ]
+  }
+ ],
+ "sweep": {
+  "param": "tasks",
+  "label": "Tasks in the region",
+  "unit": "",
+  "measure": "Checkers down, over three hours",
+  "values": [
+   25,
+   50,
+   75,
+   100,
+   150,
+   300
+  ],
+  "actual": 300,
+  "note": "Google saw smaller regions recover first. In the model, small regions come back once the red button is pressed, and large ones overload the database and stay down."
+ },
+ "limits": [
+  "The size of the region and the speed of the database are ours. Only the pattern carries over.",
+  "The model has no operators, so the large region never recovers. Google's took up to 2 hours 40 minutes with help.",
+  "Python's TypeError stands in for a null pointer."
+ ]
+}

@@ -66,3 +66,17 @@ class Incident(Base):
             "has_postmortem": self.postmortem_markdown is not None,
             "resolved_at": iso_z(self.resolved_at),
         }
+
+
+class Guard(Base):
+    """A solved incident, kept as a check that later changes must pass."""
+
+    __tablename__ = "guards"
+
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    # A replica holds one failure per service, so one guard covers it.
+    service: Mapped[str] = mapped_column(String(128), unique=True)
+    incident_external_id: Mapped[str] = mapped_column(String(64))
+    created_at: Mapped[datetime] = mapped_column(DateTime)
+    checked: Mapped[int] = mapped_column(default=0)
+    blocked: Mapped[int] = mapped_column(default=0)

@@ -16,6 +16,9 @@ class Settings(BaseSettings):
     anthropic_api_key: str = ""
     # Model used for the incident-analysis tool loop.
     anthropic_model: str = "claude-sonnet-4-6"
+    # "auto": use the model when a key is set, the visitor may spend, and budget
+    # remains; otherwise investigate without one. "claude" and "replay" pin it.
+    analysis_engine: str = "auto"
     # Per-request timeout (seconds) and retry count for the shared client.
     anthropic_timeout_seconds: float = 60.0
     anthropic_max_retries: int = 2
@@ -63,6 +66,12 @@ class Settings(BaseSettings):
     # Incident creates / demo resets per client IP per hour.
     mutations_per_ip_per_hour: int = 30
 
+    # --- Replay lab ---
+    # Lets visitors and the model run their own code changes in the simulator.
+    # It is locked down but is not a security boundary, so it's off in
+    # production unless set explicitly.
+    lab_allow_custom_code: bool | None = None
+
     # --- Storage ---
     # SQLite keeps the demo self-contained (no Postgres needed).
     database_url: str = "sqlite:///./incident_agent.db"
@@ -74,6 +83,12 @@ class Settings(BaseSettings):
     @property
     def is_production(self) -> bool:
         return self.environment.lower() == "production"
+
+    @property
+    def custom_code_allowed(self) -> bool:
+        if self.lab_allow_custom_code is not None:
+            return self.lab_allow_custom_code
+        return not self.is_production
 
 
 settings = Settings()

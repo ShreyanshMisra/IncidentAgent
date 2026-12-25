@@ -1,0 +1,138 @@
+{
+ "id": "cloudflare-2025-11",
+ "company": "Cloudflare",
+ "title": "A permissions change made a file too big to load",
+ "date": "2025-11-18",
+ "start": "2025-11-18T11:05:00Z",
+ "sources": [
+  {
+   "title": "Cloudflare outage on November 18, 2025",
+   "url": "https://blog.cloudflare.com/18-november-2025-outage/"
+  }
+ ],
+ "basis": "Published code",
+ "basis_detail": "The query is Cloudflare's, from the report, with one word quoted so SQLite accepts it. The loader follows their Rust check, in Python.",
+ "summary": "A database change let a query see each column more than once. The file it builds outgrew a hard limit, and the proxies that load it crashed.",
+ "finding": "All three parts are needed. Doubling about 60 features gives 120, still under the limit of 200, so the file must have more than tripled.",
+ "measure": "Requests that get a 5xx",
+ "params": {
+  "seed": 16,
+  "copies": 3
+ },
+ "factors": [
+  {
+   "id": "grant",
+   "short": "the permissions change",
+   "kind": "change",
+   "label": "Users can see the underlying tables",
+   "detail": "Deployed at 11:05, then rolled out across the database cluster node by node."
+  },
+  {
+   "id": "no-filter",
+   "short": "the vague query",
+   "kind": "weakness",
+   "label": "The query doesn't say which database",
+   "detail": "It assumed only one database would ever be visible.",
+   "edits": [
+    {
+     "path": "features.sql",
+     "old": "\n  AND database = 'default'",
+     "new": ""
+    }
+   ]
+  },
+  {
+   "id": "unwrap",
+   "short": "the crash on error",
+   "kind": "weakness",
+   "label": "Too many features is a crash, not an error",
+   "detail": "The Rust code called unwrap() on the result of the size check.",
+   "edits": [
+    {
+     "path": "bot_management.py",
+     "old": "    try:\n        return append_with_names(features)\n    except TooManyFeatures:\n        return last_good",
+     "new": "    return append_with_names(features)"
+    }
+   ]
+  }
+ ],
+ "facts": [
+  {
+   "id": "start",
+   "says": "The change landed at 11:05 and errors began around 11:20 to 11:28"
+  },
+  {
+   "id": "grew",
+   "says": "The extra rows were \"effectively more than doubling\" the response"
+  },
+  {
+   "id": "panic",
+   "says": "More than 200 features hit the limit and the proxy panicked"
+  },
+  {
+   "id": "flicker",
+   "says": "Every five minutes a good or a bad file went out, so the network recovered and failed again"
+  },
+  {
+   "id": "stays",
+   "says": "Eventually every node produced the bad file and it stayed down"
+  }
+ ],
+ "fixes": [
+  {
+   "title": "Name the database in the query",
+   "source": "The missing filter",
+   "edits": [
+    {
+     "path": "features.sql",
+     "old": "\"table\" = 'http_requests_features'",
+     "new": "\"table\" = 'http_requests_features'\n  AND database = 'default'"
+    }
+   ]
+  },
+  {
+   "title": "Keep the last good file when a new one is refused",
+   "source": "Cloudflare's stated plan",
+   "edits": [
+    {
+     "path": "bot_management.py",
+     "old": "    return append_with_names(features)",
+     "new": "    try:\n        return append_with_names(features)\n    except TooManyFeatures:\n        return last_good"
+    }
+   ]
+  },
+  {
+   "title": "Double the limit to 400",
+   "source": "Ours, for comparison",
+   "note": "It holds until the next time the file grows.",
+   "edits": [
+    {
+     "path": "bot_management.py",
+     "old": "FEATURE_LIMIT = 200",
+     "new": "FEATURE_LIMIT = 400"
+    }
+   ]
+  }
+ ],
+ "sweep": {
+  "param": "copies",
+  "label": "Extra copies of each row that become visible",
+  "unit": "",
+  "measure": "Requests that fail",
+  "values": [
+   0,
+   1,
+   2,
+   3,
+   4
+  ],
+  "actual": 3,
+  "note": "The report gives about 60 features and a limit of 200. One or two extra copies stay under it. It takes three."
+ },
+ "limits": [
+  "The report doesn't say how many extra rows appeared. We use three copies, the smallest number that crosses the limit.",
+  "Which node builds the file each time is random. We picked a run that starts about when the real one did.",
+  "SQLite stands in for ClickHouse.",
+  "Every request is assumed to use the bot module."
+ ]
+}

@@ -24,6 +24,8 @@ class StreamRun:
     def __init__(self) -> None:
         self.events: list[dict] = []
         self.done = False
+        # Chosen when the run starts: "claude" or "replay" (no model).
+        self.engine = "claude"
         self._cond = threading.Condition()
 
     def emit(self, event: dict) -> None:
@@ -64,21 +66,21 @@ def _get_or_start(
     lock: threading.Lock,
     incident_id: int,
     worker: Callable[[int, StreamRun], None],
-    before_start: Callable[[], None] | None = None,
+    before_start: Callable[[], str] | None = None,
 ) -> StreamRun:
     """Return the live run for this incident, starting one if needed.
 
     `before_start` runs (under the lock) only when a new run is about to
-    start — the hook for rate limiting, so attaching to an in-flight run is
-    always free. If it raises, no run starts.
+    start, and returns the engine to use. It is the hook for rate limiting, so
+    attaching to an in-flight run is always free. If it raises, no run starts.
     """
     with lock:
         run = registry.get(incident_id)
         if run is not None and not run.done:
             return run
-        if before_start is not None:
-            before_start()
+        engine = before_start() if before_start is not None else "claude"
         run = StreamRun()
+        run.engine = engine
         registry[incident_id] = run
 
     thread = threading.Thread(
@@ -128,11 +130,11 @@ def _analyze_worker(incident_id: int, run: StreamRun) -> None:
     from .db import SessionLocal
 
     with SessionLocal() as db:
-        analyze_incident(incident_id, db, on_event=run.emit)
+        analyze_incident(incident_id, db, on_event=run.emit, engine=run.engine)
 
 
 def get_or_start_run(
-    incident_id: int, before_start: Callable[[], None] | None = None
+    incident_id: int, before_start: Callable[[], str] | None = None
 ) -> StreamRun:
     """Return the live analysis run for this incident, starting one if needed."""
     return _get_or_start(
@@ -160,11 +162,11 @@ def _postmortem_worker(incident_id: int, run: StreamRun) -> None:
     from .db import SessionLocal
 
     with SessionLocal() as db:
-        generate_postmortem(incident_id, db, on_event=run.emit)
+        generate_postmortem(incident_id, db, on_event=run.emit, engine=run.engine)
 
 
 def get_or_start_postmortem_run(
-    incident_id: int, before_start: Callable[[], None] | None = None
+    incident_id: int, before_start: Callable[[], str] | None = None
 ) -> StreamRun:
     """Return the live postmortem run for this incident, starting one if needed."""
     return _get_or_start(
@@ -175,6 +177,34 @@ def get_or_start_postmortem_run(
 def is_postmortem_running(incident_id: int) -> bool:
     """True if a postmortem run for this incident is in flight (read-only)."""
     return _is_running(_postmortem_registry, _postmortem_lock, incident_id)
+
+
+# --- Replay re-runs --------------------------------------------------------
+
+_rerun_registry: dict[int, StreamRun] = {}
+_rerun_lock = threading.Lock()
+
+
+def _rerun_worker(incident_id: int, run: StreamRun) -> None:
+    from .db import SessionLocal
+    from .lab import experiment
+    from .models import Incident
+
+    with SessionLocal() as db:
+        service = db.get(Incident, incident_id).service
+    before = experiment.get(service)["receipt"]
+    after = experiment.run(service, run.emit)["receipt"]
+    run.emit({"type": "rerun", "matches": before["hash"] == after["hash"],
+              "expected": before["hash"], "got": after["hash"]})
+
+
+def get_or_start_rerun(incident_id: int, before_start: Callable[[], str] | None = None) -> StreamRun:
+    """Run the incident's whole experiment again and compare receipts."""
+    return _get_or_start(_rerun_registry, _rerun_lock, incident_id, _rerun_worker, before_start)
+
+
+def is_rerun_running(incident_id: int) -> bool:
+    return _is_running(_rerun_registry, _rerun_lock, incident_id)
 
 
 def any_run_active() -> bool:

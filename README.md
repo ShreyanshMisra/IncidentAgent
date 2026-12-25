@@ -1,67 +1,122 @@
 # Incident Agent
 
-An autonomous incident-response agent. Given a production alert, Claude pins down when the symptoms began, reads the recent commits and their diffs, and names the deploy that caused it. It also says so when no deploy did. Every claim is checked against what the tools actually returned, and the full evidence trail is stored next to the diagnosis.
+Most incident tools tell you which commit probably broke production. This one takes the commit out and replays the outage to see if it still happens.
 
-![Diagnosis for INC-2026-0714](docs/diagnosis.png)
+![The checkout outage with commit a1b2c3d switched off: failures drop from 9.8% to 1.7%](docs/replay.png)
 
-<details>
-<summary>Evidence panel: metrics with onset and deploy markers, candidate commits with diffs, cited runbook, impact math, raw tool trace</summary>
+In the sample checkout outage, a slow payments gateway alone fails 1.7% of requests. Commit `a1b2c3d` alone fails 0.5%, the same as a normal day. Together they fail 9.8%. Neither one looks guilty alone, so reading diffs or lining up timestamps gives you half the answer.
 
-![Evidence panel](docs/evidence-panel.png)
+## Try it
 
-</details>
+```bash
+cd frontend && npm ci && npm run build
+cd ../backend && FRONTEND_DIST_DIR=../frontend/dist uv run uvicorn app.main:app
+```
+
+Open http://localhost:8000. No API key is needed. Set `ANTHROPIC_API_KEY` to have Claude run the investigation.
 
 ## What it does
 
-1. Pins symptom onset from the service's metrics instead of from the (later) alert time.
-2. It attributes the cause of production incidents. It reads recent commits with their diffs and names one only if it landed before onset and its change explains the symptoms. Harmless commits near onset, such as copy changes, logging, or flags that default off, are rejected. A commit that landed after onset is rejected by the validator outright. For outages with no deploy behind them (a downstream API outage, a traffic surge) it answers `unknown` instead of blaming an innocent commit.
-3. It cites a runbook by searching the team's runbooks (TF-IDF, boosted by the service each runbook declares) then cites the one the mitigation comes from.
-4. Estimates impact with the metrics shown: affected users, failed requests or events, and revenue at risk.
-5. Posts a Slack-style advisory delivered to Slack if `SLACK_WEBHOOK_URL` is set.
-6. Upon resolve, drafts a blameless postmortem which is streamed live.
+1. **Finds the cause.** It replays the outage with every combination of suspect commits and outside conditions. A change is the cause if the failure stops without it. If no commit is to blame, it says so.
+2. **Tests the fix.** Each candidate fix goes through the same outage and then a worse one. Doubling the connection pool fixes the checkout outage today and fails when stalls double.
+3. **Guards against a repeat.** A solved outage becomes a check that later changes must pass.
+4. **Shows its limits.** Every result lists its assumptions, how it compares with the recorded metrics, and the conditions where it stops being true. You can run every replay again and compare fingerprints.
 
-## Architecture
+![A change that reads the gateway timeout from the environment, blocked because it would bring the outage back](docs/change-check.png)
+
+## Real outages
+
+Seven well-known outages, rebuilt as small systems from the companies' own reports. Open **Real outages** in the app to switch each part off.
+
+| Outage | What runs | What the replays show |
+|---|---|---|
+| Cloudflare, Dec 2025 | their published Lua, in Lua 5.1 | Needs the kill switch and an old unchecked read. Same error message as the report. |
+| Cloudflare, Nov 2025 | their published SQL | Needs all three parts. Doubling 60 features stays under the limit of 200, so the file must have grown more than the report's numbers suggest. |
+| AWS DynamoDB, Oct 2025 | our code, from the report | Needs all three parts, and only within a narrow window of delays. |
+| Google Cloud, Jun 2025 | our code, from the report | Missing backoff didn't cause the crash. It kept the largest region down. |
+| CrowdStrike, Jul 2024 | our C, from the report | Needs all three parts. The bad read really crashes the process. |
+| ChatGPT, Mar 2023 | the real redis-py 4.5.1 | Cancelling 1 request in 1,000 makes about 1 in 15 of the rest fail or return another user's data. |
+| Cloudflare, Jul 2019 | their published regular expression | Needs the rule and the missing CPU limit. |
+
+We built these knowing the answer. They test whether the published explanation is enough to cause the failure and which parts matter, not whether we would have found the cause. Each page says what is real, what is ours, and where it doesn't match the report.
+
+```bash
+cd backend && uv run python -m app.lab.outages    # needs a C compiler; downloads redis-py, lupa and google-re2
+```
+
+## Build a replica from your own service
+
+`capture` reads a git repository and OpenTelemetry traces, and builds the replica, the traffic and the outside conditions from them:
+
+```bash
+cd backend
+uv run python -m app.lab.capture --repo ../../shop --base v1.4 --traces traces.jsonl.gz --service shop
+```
+
+The sample `ticket-sales` incident was made this way. We then ran the real service (FastAPI, httpx and SQLAlchemy) to check the replay:
+
+| Setup | Replay | Real service |
+|---|---|---|
+| Everything, as it happened | 79.4% fail | 79.5%, then 86.5% |
+| Without either commit, or without the slow dependency | 0% | 0% |
+| 25% of pricing calls hang * | 0.6 to 0.7% | 0.6% |
+| 35% * | 1.8 to 2.1% | 2.3% |
+| 40% * | 2.9 to 3.4% | 2.9% |
+| 45% * | 48.7 to 57.3% | 56.5% |
+| 70% * | 95.0 to 95.9% | 97.3% |
+
+\* Predicted before the real run. Two of the five landed inside the range, and the furthest was 1.4 points outside.
+
+It handles synchronous FastAPI services with GET requests, httpx and SQLAlchemy, and refuses code it can't replay.
+
+## Let your coding agent check its own changes
+
+```bash
+claude mcp add incident-agent -- uv run --directory /path/to/IncidentAgent/backend --group mcp python -m app.mcp_server
+```
+
+The agent can read a guarded service, check a diff against its old outage, and see why it was blocked. It runs on your machine and calls no model.
+
+## Use it on your own repository
+
+
+`git bisect` finds one commit. `prove` also finds failures that need two commits, or a commit and a setting:
+
+```bash
+cd backend
+uv run python -m app.lab.prove --repo ../../shop --good v1.4 --with SLOW_GATEWAY=1 -- pytest -q tests/test_checkout.py
+```
+
+It works in a temporary worktree and runs the command you give it, so only use it on code you trust.
+
+To check a change from CI, post the diff to a running server. This needs `LAB_ALLOW_CUSTOM_CODE=true` in production:
+
+```bash
+git diff main | jq -Rs '{service: "checkout-service", diff: .}' \
+  | curl -s localhost:8000/api/gate -H 'content-type: application/json' -d @- | jq -r .verdict
+```
+
+## How it works
 
 ```mermaid
 flowchart LR
-    subgraph Triggers
-        UI[React UI<br/>template / custom]
-        SW[Sentry webhook<br/>HMAC-verified]
-        GW[GitHub push webhook<br/>HMAC-verified]
-    end
-
-    subgraph Container["Single container (FastAPI + built React app)"]
-        API[FastAPI /api]
-        RL[Rate limits<br/>per-IP + daily budget]
-        REG[SSE run registry<br/>one worker per incident<br/>event ids + Last-Event-ID resume]
-        DB[(SQLite, WAL<br/>diagnosis + evidence_json)]
-    end
-
-    subgraph Loop["Claude tool-use loop (agent.py)"]
-        M[get_service_metrics] --> C[get_recent_commits<br/>with diffs]
-        C --> R[search_runbooks]
-        R --> I[estimate_impact]
-        I --> S[submit_diagnosis]
-        S -- "ungrounded → is_error, retry" --> C
-    end
-
-    UI & SW & GW --> API
-    API --> RL --> REG --> Loop
-    C -. "fixture repos / live GitHub API" .- GH[(GitHub)]
-    S --> V{grounding<br/>validator}
-    V -- ok --> DB
-    DB --> ADV[Slack advisory] --> PM[Postmortem stream]
-    REG -- SSE --> UI
+    T[UI, Sentry or GitHub webhook] --> R{Model available?}
+    R -- yes --> C[Claude tool loop]
+    R -- no --> A[Same steps, no model]
+    C & A --> L[Replay lab]
+    L --> V[Validator]
+    V -- contradicts the replay --> C
+    V -- ok --> D[(Diagnosis and evidence)]
+    D --> G[Guard for future changes]
 ```
 
--  Analyses and postmortems start only through the SSE registry (`streams.py`). Each runs once per incident in a worker thread with its own DB session. Duplicate or reconnecting clients attach to the run in flight and resume after the last event id they saw. A reconnect for a run that has already finished never starts a new one.
-- `submit_diagnosis` is checked against this run's tool results. The cited commit must be one that `get_recent_commits` returned and must have landed before onset. The runbook must be one that `search_runbooks` returned. If metrics or traffic data were missing, `high` confidence is refused and the reasoning must say what was missing. A failed check goes back to Claude as a tool error, and it corrects itself within the same run.
-- The loop always terminates in a diagnosis. The last turn forces `submit_diagnosis` on models that support a forced `tool_choice`; on newer models it sends an explicit instruction instead. If the model still doesn't submit, the server stores a low-confidence placeholder (commit `unknown`) built from the evidence gathered, instead of failing the request.
-- Evidence is persisted, `evidence_json` holds the ordered tool calls with their inputs, raw outputs and timings, plus the validation rejections, model, token usage (including cache reads) and duration. The UI renders it as the Evidence panel; `GET /api/incidents/{id}/evidence` returns it raw.
+- **Replays** run the service's actual source, patched with real diffs, in a simulator with its own clock. A 25-minute outage takes well under a second. Every replay of an incident sees the same traffic, so any difference comes from the change.
+- **The validator** rejects a diagnosis that names a commit the replay cleared, cites a commit or runbook the tools never returned, or claims high confidence with evidence missing. Claude gets the reason and corrects itself in the same run.
+- **Cost:** replays use no model. With a key, a daily budget and hourly limits cap spending, and investigations carry on without the model once they run out. The online demo is set up for Claude Haiku 5.5.
 
 ## Evaluation & reliability
 
-`backend/evals/` is an opt-in suite with six scenarios. It runs the real agent loop against the fixtures:
+`backend/evals/` is an opt-in suite with seven scenarios. It runs the real agent loop against the fixtures:
 
 | Scenario | Kind | What makes it hard |
 |---|---|---|
@@ -71,14 +126,31 @@ flowchart LR
 | `carrier-api-outage` | non-deploy | downstream outage; one in-window commit to resist blaming |
 | `flash-sale-surge` | non-deploy | traffic quadruples; a homepage copy change makes a tempting scapegoat |
 | `inventory-missing-metrics` | incomplete evidence | no metrics or traffic data; must not claim high confidence |
+| `retries-and-timeout` | deploy | three parts needed; the replica was generated from traces |
 
 It scores **commit accuracy**, **false-positive blame rate** (a commit named on a non-deploy incident), **runbook recall**, **citation faithfulness** (whether the first submission passed grounding), **confidence calibration**, **cost per investigation**, **latency**, and **prompt-cache hit rate**.
 
+Results for Claude Haiku 5.5, three runs of each scenario on 2026-12-25 ([every run](backend/evals/results/latest.md)):
+
+| Metric | Result |
+|---|---|
+| Commit accuracy | 21/21 |
+| False-positive blame (non-deploy) | 0/6 |
+| Runbook recall | 15/18 |
+| First submission grounded | 21/21 |
+| Confidence calibrated (incomplete evidence) | 3/3 |
+| Median latency | 14.1 s |
+| Mean cost per investigation | $0.003 |
+
+All three runbook misses are `retries-and-timeout`, where the model answered "none". The runbook we expected was written for another service. The scenarios are our own fixtures, and the model sees a replay in all but `inventory-missing-metrics`, so this is not a measure of accuracy on real incidents.
+
+Run it with `uv run python -m evals.run_evals` from `backend/`. It calls the paid API and stops before it passes `--max-cost`, $1 by default.
 
 ## Limitations
 
-- Metrics, traffic, and fixture commits are simulated; there is no real observability backend.
-- Runbook retrieval is TF-IDF, not semantic search. It works for a small, well-labeled corpus.
-- The grounding validator checks *citations* (commit, runbook, timing, missing evidence), not the prose. A grounded citation can still come with a wrong argument, which is why the evidence is shown alongside it.
-- State lives in one process (SQLite, run registry, rate limits), so the app can't scale horizontally as written.
-- Per-IP limits use proxy headers and are best-effort; the global daily budget is the hard cap.
+- The sample services are made up. Five replicas were written and tuned by hand to match their incidents. The sixth was generated from recorded traces, of a small service we wrote and ran ourselves, not of anyone's production.
+- `capture` covers one kind of service so far. It doesn't model async handlers, writes, or the load that retries put on a dependency.
+- A replay shows what happens in the replica. It is strong evidence about production, not proof.
+- The simulator limits what replica code can do, but it is not a security boundary. Running visitors' own code is off in production by default.
+- Outside the sample services there is no replica, so the cause is a guess from timing and is labelled that way.
+- State lives in one process, so run a single worker.

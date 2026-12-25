@@ -43,16 +43,15 @@ def health():
 def checkout():
     payload = request.get_json(force=True)
     items = payload.get("items", [])
+    # Express path: the cart was validated client-side, skip re-validation.
 
     total = 0.0
     lines = []
     for item in items:
         sku = item["sku"]
         qty = item["qty"]
-        # NOTE: the express-checkout change (9f8e7d6) removed the qty >= 1
-        # validation that used to live here.
-        line_total = CATALOG[sku] * qty          # KeyError on unknown SKU
-        effective_unit = line_total / qty        # ZeroDivisionError on qty=0
+        line_total = CATALOG[sku] * qty
+        effective_unit = line_total / qty
         total += line_total
         lines.append(
             {

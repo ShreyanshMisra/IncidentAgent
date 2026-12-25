@@ -1,7 +1,7 @@
 """Opt-in agent evaluation suite. Calls the real Claude API, so it costs money.
 
     cd backend
-    ANTHROPIC_API_KEY=sk-ant-... uv run python -m evals.run_evals [--runs 3] [--scenario ID]
+    ANTHROPIC_API_KEY=sk-ant-... uv run python -m evals.run_evals [--runs 3] [--scenario ID] [--max-cost 1]
 
 Each scenario creates an incident in a throwaway SQLite DB, runs the real
 agent loop (analyze_incident) against the fixtures, and scores:
@@ -31,12 +31,11 @@ from pathlib import Path
 _DB = Path(tempfile.mkdtemp()) / "evals.db"
 os.environ["DATABASE_URL"] = f"sqlite:///{_DB}"
 
-from app import agent  # noqa: E402
+from app import agent, tools  # noqa: E402
 from app.config import settings  # noqa: E402
 from app.db import SessionLocal, init_db  # noqa: E402
 from app.models import Incident  # noqa: E402
 from app.timeutil import parse_ts  # noqa: E402
-from app.tools import DEMO_DATA_DIR  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
 CONFIDENCE_RANK = {"low": 1, "medium": 2, "high": 3}
@@ -47,6 +46,7 @@ PRICING = {
     "claude-sonnet-5-5": (2.00, 10.00, 0.10, 2.50),
     "claude-opus-5-5": (4.00, 20.00, 0.20, 5.00),
     "claude-haiku-4-5": (1.00, 5.00, 0.10, 1.25),
+    "claude-haiku-5-5": (0.10, 0.50, 0.01, 0.125),
 }
 
 
@@ -56,7 +56,7 @@ def load_scenarios() -> list[dict]:
 
 def _incident_fields(scenario: dict) -> dict:
     if "template" in scenario:
-        templates = json.loads((DEMO_DATA_DIR / "incidents.json").read_text())
+        templates = tools._load("incidents.json")
         spec = next(t for t in templates if t["external_id"] == scenario["template"])
     else:
         spec = scenario["incident"]
@@ -140,6 +140,11 @@ def _rate(values: list[bool | None]) -> str:
     return f"{sum(values)}/{len(values)} ({100 * sum(values) / len(values):.0f}%)"
 
 
+def within_budget(spent: list[float], max_cost: float) -> bool:
+    """Whether one more run fits, if it costs as much as the dearest so far."""
+    return sum(spent) + max(spent, default=0.0) <= max_cost
+
+
 def summarize(results: list[dict], model: str) -> str:
     lines = [
         f"### Eval results — `{model}`, {len(results)} run(s), {datetime.now(UTC):%Y-%m-%d}",
@@ -185,10 +190,16 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--runs", type=int, default=1, help="runs per scenario")
     parser.add_argument("--scenario", action="append", help="only run these scenario ids")
+    parser.add_argument("--max-cost", type=float, default=1.0, help="stop before spending more (USD)")
     args = parser.parse_args()
 
     if not settings.anthropic_api_key:
         print("ANTHROPIC_API_KEY is not set; the eval suite calls the real API.", file=sys.stderr)
+        return 2
+
+    if settings.anthropic_model not in PRICING:
+        print(f"No price known for {settings.anthropic_model}, so --max-cost can't work. "
+              "Add it to PRICING.", file=sys.stderr)
         return 2
 
     scenarios = load_scenarios()
@@ -196,11 +207,15 @@ def main() -> int:
         scenarios = [s for s in scenarios if s["id"] in args.scenario]
     init_db()
 
-    results = []
-    for scenario in scenarios:
-        for i in range(args.runs):
-            print(f"→ {scenario['id']} (run {i + 1}/{args.runs})", file=sys.stderr)
-            results.append(run_scenario(scenario, i))
+    results: list[dict] = []
+    # Every scenario once before any repeats, so a small budget still covers them all.
+    for i, scenario in [(i, s) for i in range(args.runs) for s in scenarios]:
+        spent = [r["cost_usd"] or 0.0 for r in results]
+        if not within_budget(spent, args.max_cost):
+            print(f"Stopped at ${sum(spent):.2f}: another run could pass --max-cost.", file=sys.stderr)
+            break
+        print(f"→ {scenario['id']} (run {i + 1}/{args.runs})", file=sys.stderr)
+        results.append(run_scenario(scenario, i))
 
     report = summarize(results, settings.anthropic_model)
     print(report)

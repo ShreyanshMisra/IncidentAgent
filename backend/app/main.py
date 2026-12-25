@@ -20,19 +20,22 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import SessionLocal, get_db, init_db
-from .models import Incident
+from .lab import experiment, gate, outages, patching
+from .models import Guard, Incident
 from .ratelimit import check_mutation_allowed, check_run_allowed
 from .seed import seed_incidents
 from .streams import (
     StreamRun,
     any_run_active,
     get_or_start_postmortem_run,
+    get_or_start_rerun,
     get_or_start_run,
     is_analysis_running,
     is_postmortem_running,
+    is_rerun_running,
 )
-from .timeutil import parse_ts
-from .tools import DEMO_DATA_DIR, fixture_repos, known_services
+from .timeutil import iso_z, parse_ts
+from .tools import _load, fixture_repos, known_services
 
 logging.basicConfig(level=logging.INFO)
 
@@ -99,22 +102,45 @@ def _passcode_ok(provided: str | None) -> bool:
     return bool(provided) and hmac.compare_digest(provided, settings.demo_passcode)
 
 
-def require_passcode(
+def has_access(
     x_demo_passcode: str | None = Header(default=None),
     ia_session: str | None = Cookie(default=None),
-) -> None:
-    """Gate the money-spending / mutating endpoints behind the demo passcode.
+) -> bool:
+    """Whether this visitor may spend model budget and change shared data."""
+    return not settings.demo_passcode or _passcode_ok(x_demo_passcode) or _valid_session(ia_session)
+
+
+def require_passcode(allowed: bool = Depends(has_access)) -> None:
+    """Gate the destructive and free-text endpoints behind the demo passcode.
 
     Accepts the passcode in the X-Demo-Passcode header, or the HttpOnly session
     cookie issued by POST /api/demo/auth (which is what the browser uses —
     EventSource sends cookies, so the passcode never has to ride in a URL).
     Disabled when DEMO_PASSCODE is empty (local development).
     """
-    if not settings.demo_passcode:
-        return
-    if _passcode_ok(x_demo_passcode) or _valid_session(ia_session):
-        return
-    raise HTTPException(status_code=401, detail="Invalid or missing demo passcode")
+    if not allowed:
+        raise HTTPException(status_code=401, detail="Invalid or missing demo passcode")
+
+
+def _model_enabled() -> bool:
+    return settings.analysis_engine != "replay" and bool(settings.anthropic_api_key)
+
+
+def _choose_engine(request: Request, allowed: bool) -> str:
+    """Use the model when this visitor may spend and budget remains.
+
+    Otherwise the run still happens, without a model. With ANALYSIS_ENGINE=claude
+    there is no falling back, and running out of budget is an error (429).
+    """
+    if _model_enabled() and allowed:
+        try:
+            check_run_allowed(request)
+            return "claude"
+        except HTTPException:
+            if settings.analysis_engine == "claude":
+                raise
+    check_mutation_allowed(request)
+    return "replay"
 
 
 # All API endpoints live under /api so their paths never collide with the SPA's
@@ -132,6 +158,8 @@ def health() -> dict:
         "environment": settings.environment,
         "model": settings.anthropic_model,
         "anthropic_configured": bool(settings.anthropic_api_key),
+        "engine": "claude" if _model_enabled() else "replay",
+        "custom_code_allowed": settings.custom_code_allowed,
         "passcode_required": bool(settings.demo_passcode),
         "limits": {
             "runs_per_ip_per_hour": settings.runs_per_ip_per_hour,
@@ -184,7 +212,7 @@ class IncidentCreate(BaseModel):
 
 
 def _load_templates() -> list[dict]:
-    return json.loads((DEMO_DATA_DIR / "incidents.json").read_text())
+    return _load("incidents.json")
 
 
 def _unique_external_id(db: Session, base: str) -> str:
@@ -217,10 +245,18 @@ def list_services() -> dict:
 @api.post(
     "/incidents",
     status_code=201,
-    dependencies=[Depends(require_passcode), Depends(check_mutation_allowed)],
+    dependencies=[Depends(check_mutation_allowed)],
 )
-def create_incident(body: IncidentCreate, db: Session = Depends(get_db)) -> dict:
-    """Fire a new simulated incident (from a template, or custom fields)."""
+def create_incident(
+    body: IncidentCreate, db: Session = Depends(get_db), allowed: bool = Depends(has_access)
+) -> dict:
+    """Fire a new simulated incident (from a template, or custom fields).
+
+    Anyone may fire a template. Custom text is shown to every visitor, so it
+    needs the passcode.
+    """
+    if not body.template:
+        require_passcode(allowed)
     if body.template:
         template = next(
             (t for t in _load_templates() if t["external_id"] == body.template), None
@@ -276,6 +312,7 @@ def reset_demo(db: Session = Depends(get_db)) -> dict:
             detail="An agent run is in progress; reset once it finishes.",
         )
     deleted = db.query(Incident).delete()
+    db.query(Guard).delete()
     db.commit()
     added = seed_incidents(db)
     return {"deleted": deleted, "seeded": added}
@@ -322,12 +359,13 @@ def get_evidence(incident_id: int, db: Session = Depends(get_db)) -> dict:
     return incident.evidence
 
 
-def _require_model() -> None:
-    if not settings.anthropic_api_key:
-        raise HTTPException(
-            status_code=503,
-            detail="ANTHROPIC_API_KEY is not configured (set it in .env)",
-        )
+@api.get("/incidents/{incident_id}/experiment")
+def get_experiment(incident_id: int, db: Session = Depends(get_db)) -> dict:
+    """The incident replayed with every combination of suspects. No model call."""
+    incident = _get_incident_or_404(db, incident_id)
+    if not experiment.has_replica(incident.service, incident.repo):
+        raise HTTPException(status_code=404, detail="There is no replica of this service to replay")
+    return experiment.present(experiment.get(incident.service), incident.detected_at)
 
 
 def _last_event_id(request: Request) -> int | None:
@@ -367,26 +405,30 @@ def _sse_response(run: StreamRun | None, after: int) -> StreamingResponse:
     )
 
 
-@api.get("/incidents/{incident_id}/analyze/stream", dependencies=[Depends(require_passcode)])
-def analyze_stream(incident_id: int, request: Request, db: Session = Depends(get_db)):
+@api.get("/incidents/{incident_id}/analyze/stream")
+def analyze_stream(
+    incident_id: int, request: Request, db: Session = Depends(get_db), allowed: bool = Depends(has_access)
+):
     """SSE stream of the agent's real tool-call events while it analyzes.
 
     Idempotent: if an analysis is already running for this incident, the
     connection attaches to it instead of starting a second Claude loop. A
     reconnect carrying Last-Event-ID resumes after that event. Starting a new
-    run is rate-limited (per client and globally); attaching is free.
+    run is rate-limited (per client and globally); attaching is free. Without a
+    key, a passcode, or budget, the run uses no model.
     """
     _get_incident_or_404(db, incident_id)
-    _require_model()
     last_id = _last_event_id(request)
     if last_id is not None and not is_analysis_running(incident_id):
         return _sse_response(None, -1)
-    run = get_or_start_run(incident_id, before_start=lambda: check_run_allowed(request))
+    run = get_or_start_run(incident_id, before_start=lambda: _choose_engine(request, allowed))
     return _sse_response(run, last_id if last_id is not None else -1)
 
 
-@api.get("/incidents/{incident_id}/resolve/stream", dependencies=[Depends(require_passcode)])
-def resolve_stream(incident_id: int, request: Request, db: Session = Depends(get_db)):
+@api.get("/incidents/{incident_id}/resolve/stream")
+def resolve_stream(
+    incident_id: int, request: Request, db: Session = Depends(get_db), allowed: bool = Depends(has_access)
+):
     """SSE stream of the postmortem draft as the agent writes it.
 
     Idempotent like the analyze stream. The incident is marked resolved when
@@ -397,14 +439,119 @@ def resolve_stream(incident_id: int, request: Request, db: Session = Depends(get
         raise HTTPException(
             status_code=409, detail="Incident has no diagnosis yet; analyze it first"
         )
-    _require_model()
     last_id = _last_event_id(request)
     if last_id is not None and not is_postmortem_running(incident_id):
         return _sse_response(None, -1)
     run = get_or_start_postmortem_run(
-        incident_id, before_start=lambda: check_run_allowed(request)
+        incident_id, before_start=lambda: _choose_engine(request, allowed)
     )
     return _sse_response(run, last_id if last_id is not None else -1)
+
+
+@api.get("/incidents/{incident_id}/experiment/rerun")
+def rerun_experiment(incident_id: int, request: Request, db: Session = Depends(get_db)):
+    """SSE stream: run every replay again, live, and compare the receipts."""
+    incident = _get_incident_or_404(db, incident_id)
+    if not experiment.has_replica(incident.service, incident.repo):
+        raise HTTPException(status_code=404, detail="There is no replica of this service to replay")
+    last_id = _last_event_id(request)
+    if last_id is not None and not is_rerun_running(incident_id):
+        return _sse_response(None, -1)
+
+    def allow() -> str:
+        check_mutation_allowed(request)
+        return "replay"
+
+    run = get_or_start_rerun(incident_id, before_start=allow)
+    return _sse_response(run, last_id if last_id is not None else -1)
+
+
+# --- guards: solved incidents that later changes must survive -----------------
+
+class ChangeCheck(BaseModel):
+    """A proposed change: one of the samples, a diff, or whole edited files."""
+
+    change: str | None = Field(default=None, max_length=64)
+    service: str | None = Field(default=None, max_length=128)
+    diff: str | None = Field(default=None, max_length=50_000)
+    files: dict[str, str] | None = Field(default=None, max_length=20)
+
+
+@api.get("/guards")
+def list_guards(db: Session = Depends(get_db)) -> list[dict]:
+    """Every guard, with the incident it came from."""
+    ids = {i.external_id: i.id for i in db.query(Incident.external_id, Incident.id)}
+    return [
+        {**gate.describe(g.service), "incident": g.incident_external_id,
+         "incident_id": ids.get(g.incident_external_id), "created_at": iso_z(g.created_at),
+         "checked": g.checked, "blocked": g.blocked}
+        for g in db.query(Guard).order_by(Guard.created_at)
+    ]
+
+
+@api.get("/outages")
+def list_outages() -> list[dict]:
+    """Well-known outages rebuilt from their public reports."""
+    return outages.summaries()
+
+
+@api.get("/outages/{outage_id}")
+def get_outage(outage_id: str) -> dict:
+    if outage_id not in outages.case_ids():
+        raise HTTPException(status_code=404, detail="No such outage")
+    return outages.present(outage_id)
+
+
+@api.get("/changes")
+def list_changes() -> list[dict]:
+    """Sample changes to run through the gate."""
+    return list(gate.sample_changes())
+
+
+@api.get("/replicas/{service}/files")
+def replica_files(service: str) -> dict:
+    """The current source of a guarded service, for writing a change against."""
+    if not experiment.has_replica(service):
+        raise HTTPException(status_code=404, detail="No replica of that service")
+    tree = gate.main_tree(service)
+    return {"service": service, "files": {p: t for p, t in sorted(tree.items()) if p.endswith(".py") and t}}
+
+
+@api.post("/gate", dependencies=[Depends(check_mutation_allowed)])
+def check_change(body: ChangeCheck, db: Session = Depends(get_db)) -> dict:
+    """Replay a solved incident with a proposed change applied."""
+    if body.change:
+        sample = next((c for c in gate.sample_changes() if c["id"] == body.change), None)
+        if sample is None:
+            raise HTTPException(status_code=404, detail="Unknown change")
+        service, diff = sample["service"], sample["diff"]
+    else:
+        if not settings.custom_code_allowed:
+            raise HTTPException(status_code=403, detail="This server only runs the sample changes")
+        if not (body.service and (body.diff or body.files)):
+            raise HTTPException(status_code=422, detail="Send 'change', or 'service' and 'diff' or 'files'")
+        service, diff = body.service, body.diff
+        if not experiment.has_replica(service):
+            raise HTTPException(status_code=404, detail="No replica of that service")
+    guard = db.query(Guard).filter_by(service=service).first()
+    if guard is None:
+        raise HTTPException(
+            status_code=409,
+            detail=f"{service} has no guard yet. Investigate its incident first.",
+        )
+    try:
+        if diff is None:
+            main = gate.main_tree(service)
+            diff = patching.diff_trees(main, {**main, **body.files})
+            if not diff:
+                raise HTTPException(status_code=422, detail="That change is the same as the current code")
+        result = gate.check(service, diff, trusted=bool(body.change))
+    except patching.PatchError as exc:
+        raise HTTPException(status_code=422, detail=f"That change doesn't apply: {exc}") from exc
+    guard.checked += 1
+    guard.blocked += result["verdict"] == "blocked"
+    db.commit()
+    return {**result, "incident": guard.incident_external_id, "diff": diff}
 
 
 @api.get("/incidents/{incident_id}/postmortem", response_class=PlainTextResponse)

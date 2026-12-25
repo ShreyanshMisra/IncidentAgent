@@ -59,6 +59,7 @@ def _fake_worker(monkeypatch):
 
 def test_new_runs_are_rate_limited_per_client(monkeypatch):
     monkeypatch.setattr(settings, "anthropic_api_key", "test-key")
+    monkeypatch.setattr(settings, "analysis_engine", "claude")
     monkeypatch.setattr(settings, "runs_per_ip_per_hour", 1)
     release = _fake_worker(monkeypatch)
     release.set()  # runs finish immediately

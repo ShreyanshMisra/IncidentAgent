@@ -32,6 +32,9 @@ IMPACT = (
      "window_minutes": 5},
 )
 
+REPLAY = ("replay_incident", {"service": "checkout-service"})
+ALL = (METRICS, COMMITS, RUNBOOKS, IMPACT, REPLAY)
+
 
 def diagnosis(**overrides) -> dict:
     base = {
@@ -99,7 +102,7 @@ def last_tool_results(fake, turn: int) -> list[dict]:
 
 def test_happy_path_persists_diagnosis_and_evidence(run):
     result, events, fake, stored = run(
-        [investigate(METRICS, COMMITS, RUNBOOKS, IMPACT), submit()]
+        [investigate(*ALL), submit()]
     )
     assert result["likely_commit"] == "a1b2c3d"
     assert stored.status == "diagnosed"
@@ -109,6 +112,7 @@ def test_happy_path_persists_diagnosis_and_evidence(run):
     evidence = stored.evidence
     assert [c["name"] for c in evidence["tool_calls"]] == [
         "get_service_metrics", "get_recent_commits", "search_runbooks", "estimate_impact",
+        "replay_incident",
     ]
     # Raw outputs are persisted, not just summaries.
     assert evidence["tool_calls"][1]["output"][1]["hash"] == "a1b2c3d"
@@ -129,7 +133,7 @@ def test_happy_path_persists_diagnosis_and_evidence(run):
 
 def test_same_tool_twice_in_one_turn_gets_distinct_ids(run):
     second = ("search_runbooks", {"query": "payments gateway timeout", "service": "checkout-service"})
-    _, events, _, _ = run([investigate(METRICS, COMMITS, RUNBOOKS, second, IMPACT), submit()])
+    _, events, _, _ = run([investigate(*ALL, second), submit()])
     runbook_results = [e for e in events if e["type"] == "tool_result" and e["tool"] == "search_runbooks"]
     assert len(runbook_results) == 2
     assert runbook_results[0]["id"] != runbook_results[1]["id"]
@@ -138,7 +142,7 @@ def test_same_tool_twice_in_one_turn_gets_distinct_ids(run):
 def test_invented_commit_is_rejected_then_corrected(run):
     result, events, fake, stored = run(
         [
-            investigate(METRICS, COMMITS, RUNBOOKS, IMPACT),
+            investigate(*ALL),
             submit(likely_commit="deadbee"),
             submit(),
         ]
@@ -154,7 +158,7 @@ def test_invented_commit_is_rejected_then_corrected(run):
 def test_commit_after_symptom_onset_is_rejected(run):
     _, _, fake, _ = run(
         [
-            investigate(METRICS, COMMITS, RUNBOOKS, IMPACT),
+            investigate(*ALL),
             submit(likely_commit="7d1e0f3"),  # landed 14:02, onset 14:00
             submit(),
         ]
@@ -165,7 +169,7 @@ def test_commit_after_symptom_onset_is_rejected(run):
 def test_invented_runbook_is_rejected(run):
     _, _, fake, _ = run(
         [
-            investigate(METRICS, COMMITS, RUNBOOKS, IMPACT),
+            investigate(*ALL),
             submit(runbook_used="restart-everything.md"),
             submit(),
         ]
@@ -176,7 +180,7 @@ def test_invented_runbook_is_rejected(run):
 def test_short_hash_and_runbook_without_extension_are_canonicalized(run):
     result, *_ = run(
         [
-            investigate(METRICS, COMMITS, RUNBOOKS, IMPACT),
+            investigate(*ALL),
             submit(likely_commit="A1B2C3D", runbook_used="checkout-service-5xx"),
         ]
     )
@@ -188,7 +192,7 @@ def test_missing_metrics_caps_confidence_and_requires_disclosure(run):
     bad_metrics = ("get_service_metrics", {"service": "ghost-service"})
     result, _, fake, stored = run(
         [
-            investigate(bad_metrics, COMMITS, RUNBOOKS, IMPACT),
+            investigate(bad_metrics, *ALL[1:]),
             submit(reasoning="a1b2c3d removed the timeout."),  # high + silent
             submit(
                 confidence="medium",
@@ -212,7 +216,7 @@ def test_tool_error_is_returned_to_model_for_recovery(run):
     )
     result, _, fake, stored = run(
         [
-            investigate(METRICS, COMMITS, RUNBOOKS, pct_instead_of_fraction),
+            investigate(METRICS, COMMITS, RUNBOOKS, REPLAY, pct_instead_of_fraction),
             investigate(IMPACT),
             submit(),
         ]
@@ -249,7 +253,7 @@ def test_final_turn_forces_submit_on_models_that_support_it(run):
 def test_end_turn_without_submit_gets_nudged(run):
     result, _, fake, _ = run(
         [
-            investigate(METRICS, COMMITS, RUNBOOKS, IMPACT),
+            investigate(*ALL),
             message(text("I think it's a1b2c3d.")),  # forgot to call the tool
             submit(),
         ]
@@ -261,10 +265,10 @@ def test_end_turn_without_submit_gets_nudged(run):
 
 
 def test_final_turn_ungrounded_submission_is_auto_corrected(run):
-    script = [investigate(METRICS, COMMITS, RUNBOOKS, IMPACT)] * (agent.MAX_TOOL_ITERATIONS - 1)
+    script = [investigate(*ALL)] * (agent.MAX_TOOL_ITERATIONS - 1)
     script.append(submit(likely_commit="deadbee", runbook_used="made-up.md"))
     result, *_ = run(script)
-    assert result["likely_commit"] == "unknown"
+    assert result["likely_commit"] == "a1b2c3d"  # the replay settles it
     assert result["runbook_used"] == "none"
     assert "Auto-corrected" in result["reasoning"]
 
@@ -282,7 +286,29 @@ def test_model_that_never_submits_gets_fallback_diagnosis(run):
     assert any(e["type"] == "diagnosis" and e.get("fallback") for e in events)
 
 
+def test_diagnosis_without_a_replay_is_rejected(run):
+    without = investigate(METRICS, COMMITS, RUNBOOKS, IMPACT)
+    _, _, fake, _ = run([without, submit(), investigate(REPLAY), submit()])
+    assert "have not replayed" in last_tool_results(fake, 2)[0]["content"]
+
+
+@pytest.mark.parametrize("blamed", ["e4f5a6b", "unknown"])
+def test_diagnosis_that_contradicts_the_replay_is_rejected(run, blamed):
+    result, _, fake, _ = run([investigate(*ALL), submit(likely_commit=blamed), submit()])
+    assert "a1b2c3d" in last_tool_results(fake, 2)[0]["content"]
+    assert result["likely_commit"] == "a1b2c3d"
+
+
+def test_refusal_after_the_replay_still_gives_its_finding(run):
+    refusal = message(text(""))
+    refusal.stop_reason = "refusal"
+    result, _, _, stored = run([investigate(*ALL), refusal])
+    assert result["likely_commit"] == "a1b2c3d"
+    assert stored.evidence["fallback"] is True
+
+
 def test_supports_forced_tool_choice():
+    assert agent.supports_forced_tool_choice("claude-haiku-5-5")
     assert agent.supports_forced_tool_choice("claude-sonnet-4-6")
     assert agent.supports_forced_tool_choice("claude-opus-4-8")
     assert not agent.supports_forced_tool_choice("claude-opus-5-5")
@@ -291,7 +317,7 @@ def test_supports_forced_tool_choice():
 
 
 def test_advisory_uses_diagnosis(run):
-    _, _, _, stored = run([investigate(METRICS, COMMITS, RUNBOOKS, IMPACT), submit()])
+    _, _, _, stored = run([investigate(*ALL), submit()])
     assert "`a1b2c3d`" in stored.advisory_text
     assert "2026-07-07T14:05:00Z" in stored.advisory_text
     assert "+00:00" not in json.dumps(stored.to_dict())

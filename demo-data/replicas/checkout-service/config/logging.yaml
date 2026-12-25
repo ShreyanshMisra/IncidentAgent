@@ -1,0 +1,7 @@
+loggers:
+  root:
+    level: WARNING
+  checkout.confirm:
+    level: INFO
+    sample_rate: 1.0
+    handlers: [json]

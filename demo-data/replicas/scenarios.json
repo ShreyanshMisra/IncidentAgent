@@ -1,0 +1,396 @@
+{
+  "checkout-service": {
+    "repo": "acme/checkout-service",
+    "window": {
+      "start": "2026-07-07T13:45:00Z",
+      "minutes": 25
+    },
+    "scale": 0.4,
+    "rollout_minutes": 1,
+    "params": {
+      "requests_per_minute": 1810,
+      "background_error_rate": 0.004,
+      "stall_share": 0.0125,
+      "stall_seconds": 60
+    },
+    "conditions": [
+      {
+        "id": "gateway_stalls",
+        "label": "Slow payments gateway",
+        "short": "slow gateway",
+        "from": "2026-07-07T14:00:00Z",
+        "detail": "From 14:00, 1 in 80 gateway calls hangs for 60 seconds. The rest stay normal.",
+        "evidence": "payments_gateway_p99_ms jumps from about 400 to 60,000 at 14:00"
+      }
+    ],
+    "assumptions": [
+      "Gateway stalls are rare and long (1 call in 80, for 60s), matching a p99 that jumps while the median holds.",
+      "Traffic runs at two fifths of production volume, with the connection pool scaled to match.",
+      "A deploy goes live one minute after its commit lands.",
+      "httpx and the database are stand-ins that copy timeout and pool behaviour."
+    ],
+    "sweep": {
+      "param": "stall_seconds",
+      "label": "How long a stalled gateway call hangs",
+      "unit": "s",
+      "values": [
+        1,
+        2,
+        5,
+        10,
+        20,
+        30,
+        45,
+        60,
+        90
+      ]
+    },
+    "fixes": [
+      {
+        "id": "restore-timeout",
+        "title": "Keep the shared client, give it back its 2s timeout",
+        "source": "forward fix",
+        "edits": [
+          {
+            "path": "src/payments/pool.py",
+            "old": "import httpx\n",
+            "new": "import httpx\n\nfrom .config import GATEWAY_TIMEOUT_S\n"
+          },
+          {
+            "path": "src/payments/pool.py",
+            "old": "timeout=None",
+            "new": "timeout=GATEWAY_TIMEOUT_S"
+          }
+        ]
+      },
+      {
+        "id": "raise-pool",
+        "title": "Double the overflow from 20 to 40 connections",
+        "source": "runbook stopgap",
+        "edits": [
+          {
+            "path": "src/db.py",
+            "old": "MAX_OVERFLOW = 20",
+            "new": "MAX_OVERFLOW = 40"
+          }
+        ]
+      }
+    ],
+    "guard": {
+      "title": "Checkout survives a payments gateway that hangs",
+      "max_error_pct": 4.0
+    },
+    "stress": {
+      "label": "Twice as many stalled calls",
+      "params": {
+        "stall_share": 0.025
+      }
+    }
+  },
+  "payments-webhooks": {
+    "repo": "acme/payments-webhooks",
+    "window": {
+      "start": "2026-07-07T09:20:00Z",
+      "minutes": 30
+    },
+    "scale": 0.2,
+    "rollout_minutes": 5,
+    "params": {
+      "requests_per_minute": 950,
+      "background_error_rate": 0.012,
+      "partners_on_previous_secret": 0.33,
+      "env": {
+        "WEBHOOK_SECRET_CURRENT": "whsec_replica_current",
+        "WEBHOOK_SECRET_PREVIOUS": "whsec_replica_previous"
+      }
+    },
+    "conditions": [],
+    "assumptions": [
+      "A third of partner deliveries are still signed with the previous secret, matching the 33-35% failure plateau.",
+      "A deploy goes live five minutes after its commit lands.",
+      "sigverify2 checks signatures the same way sigverify did."
+    ],
+    "sweep": {
+      "param": "partners_on_previous_secret",
+      "label": "Share of deliveries signed with the previous secret",
+      "unit": "%",
+      "values": [
+        0,
+        0.02,
+        0.05,
+        0.1,
+        0.2,
+        0.33,
+        0.5
+      ]
+    },
+    "fixes": [
+      {
+        "id": "grace-window",
+        "title": "Keep sigverify2, accept both secrets again",
+        "source": "forward fix",
+        "edits": [
+          {
+            "path": "src/webhooks/verify.py",
+            "old": "SECRET = os.environ[\"WEBHOOK_SECRET_CURRENT\"]",
+            "new": "# Accept either secret during rotation so partners can migrate.\nSECRETS = [os.environ[\"WEBHOOK_SECRET_CURRENT\"], os.environ[\"WEBHOOK_SECRET_PREVIOUS\"]]"
+          },
+          {
+            "path": "src/webhooks/verify.py",
+            "old": "if not verify_signature(payload, header, SECRET):",
+            "new": "if not any(verify_signature(payload, header, s) for s in SECRETS):"
+          }
+        ]
+      }
+    ],
+    "guard": {
+      "title": "Partners on the previous secret keep working during a rotation",
+      "max_error_pct": 3.0
+    },
+    "stress": {
+      "label": "Twice as many partners on the old secret",
+      "params": {
+        "partners_on_previous_secret": 0.66
+      }
+    },
+    "normal": {
+      "partners_on_previous_secret": 0.0
+    }
+  },
+  "shipping-quotes": {
+    "repo": "acme/shipping-quotes",
+    "window": {
+      "start": "2026-07-08T15:50:00Z",
+      "minutes": 30
+    },
+    "scale": 0.3,
+    "rollout_minutes": 5,
+    "params": {
+      "requests_per_minute": 620,
+      "background_error_rate": 0.006,
+      "cache_hit_rate": 0.8,
+      "carrier_failure_share": 0.88
+    },
+    "conditions": [
+      {
+        "id": "carrier_outage",
+        "label": "Carrier API outage",
+        "short": "carrier outage",
+        "from": "2026-07-08T16:10:00Z",
+        "detail": "From 16:10, 88% of carrier calls fail: half hang, half return 503.",
+        "evidence": "upstream_carrier_api_error_pct climbs from 0.2 to 41, then 90"
+      }
+    ],
+    "assumptions": [
+      "Four in five quotes are served from the ten-minute cache, so only the rest reach the carrier.",
+      "Failed carrier calls split evenly between hanging and returning 503.",
+      "The carrier goes down at once rather than over a few minutes."
+    ],
+    "sweep": {
+      "param": "carrier_failure_share",
+      "label": "Share of carrier calls that fail",
+      "unit": "%",
+      "values": [
+        0,
+        0.1,
+        0.25,
+        0.5,
+        0.75,
+        0.88,
+        1.0
+      ]
+    },
+    "fixes": [
+      {
+        "id": "table-rates",
+        "title": "Fall back to table rates after 1.5s",
+        "source": "runbook mitigation, as code",
+        "edits": [
+          {
+            "path": "src/carrier.py",
+            "old": "CARRIER_TIMEOUT_S = 5.0",
+            "new": "CARRIER_TIMEOUT_S = 1.5"
+          },
+          {
+            "path": "src/quotes.py",
+            "old": "from acme.cache import TTLCache\n",
+            "new": "import httpx\nfrom acme.cache import TTLCache\n"
+          },
+          {
+            "path": "src/quotes.py",
+            "old": "recent = TTLCache(ttl_seconds=600)\n",
+            "new": "recent = TTLCache(ttl_seconds=600)\n\n# Flat rate per zone, used while the carrier is unreachable.\nTABLE_RATE_USD = 11.0\n"
+          },
+          {
+            "path": "src/quotes.py",
+            "old": "        amount = live_rate(zone_for(postcode), weight_kg)\n",
+            "new": "        try:\n            amount = live_rate(zone_for(postcode), weight_kg)\n        except httpx.HTTPError:\n            return {\"amount_usd\": TABLE_RATE_USD, \"estimated\": True}, 200\n"
+          }
+        ]
+      }
+    ],
+    "guard": {
+      "title": "Quotes keep working when the carrier API is down",
+      "max_error_pct": 2.0
+    },
+    "stress": {
+      "label": "Every carrier call fails",
+      "params": {
+        "carrier_failure_share": 1.0
+      }
+    }
+  },
+  "storefront-api": {
+    "repo": "acme/storefront-api",
+    "window": {
+      "start": "2026-07-09T17:45:00Z",
+      "minutes": 30
+    },
+    "scale": 0.25,
+    "rollout_minutes": 5,
+    "params": {
+      "requests_per_minute": 2110,
+      "background_error_rate": 0.003,
+      "render_cpu_s": 0.0885,
+      "queue_timeout_s": 2.4
+    },
+    "conditions": [
+      {
+        "id": "traffic_surge",
+        "label": "Flash-sale traffic (4x)",
+        "short": "4x traffic",
+        "from": "2026-07-09T18:05:00Z",
+        "traffic_multiplier": 4.05,
+        "detail": "From 18:05, traffic is four times normal.",
+        "evidence": "requests_per_min climbs from 2,120 to 8,650"
+      }
+    ],
+    "assumptions": [
+      "A page render costs 88ms of CPU, which puts 12 pods at about 26% before the surge.",
+      "Extra pods from the autoscaler are still warming up and take no traffic.",
+      "The ingress drops a request that waits more than 2.4s."
+    ],
+    "sweep": {
+      "param": "render_cpu_s",
+      "label": "CPU time to render one page",
+      "unit": "ms",
+      "values": [
+        0.03,
+        0.05,
+        0.07,
+        0.08,
+        0.0885,
+        0.1
+      ]
+    },
+    "fixes": [
+      {
+        "id": "scale-pods",
+        "title": "Run 24 pods during the sale",
+        "source": "runbook mitigation, as code",
+        "edits": [
+          {
+            "path": "src/deploy.py",
+            "old": "REPLICAS = 12",
+            "new": "REPLICAS = 24"
+          }
+        ]
+      },
+      {
+        "id": "page-cache",
+        "title": "Cache the home page for 30 seconds",
+        "source": "runbook mitigation, as code",
+        "edits": [
+          {
+            "path": "src/app.py",
+            "old": "render(\"templates/home.html\", user=",
+            "new": "render(\"templates/home.html\", cache_for=30, user="
+          }
+        ]
+      }
+    ],
+    "guard": {
+      "title": "The storefront holds at four times normal traffic",
+      "max_error_pct": 1.5
+    },
+    "stress": {
+      "label": "Twice the traffic again",
+      "params": {
+        "requests_per_minute": 4220
+      }
+    }
+  },
+  "broken-checkout": {
+    "repo": "acme/broken-checkout",
+    "base_commit": "5a4b3c2",
+    "window": {
+      "start": "2026-07-07T12:25:00Z",
+      "minutes": 30
+    },
+    "scale": 0.8,
+    "rollout_minutes": 5,
+    "params": {
+      "requests_per_minute": 240,
+      "background_error_rate": 0.005,
+      "zero_quantity_share": 0.142
+    },
+    "conditions": [],
+    "assumptions": [
+      "About one cart in seven contains a line whose quantity is zero.",
+      "A deploy goes live five minutes after its commit lands."
+    ],
+    "sweep": {
+      "param": "zero_quantity_share",
+      "label": "Share of carts with a zero-quantity line",
+      "unit": "%",
+      "values": [
+        0,
+        0.01,
+        0.03,
+        0.06,
+        0.1,
+        0.142,
+        0.25
+      ]
+    },
+    "fixes": [
+      {
+        "id": "guard-division",
+        "title": "Keep the fast path, stop dividing by zero",
+        "source": "forward fix",
+        "edits": [
+          {
+            "path": "app.py",
+            "old": "effective_unit = line_total / qty\n",
+            "new": "effective_unit = line_total / qty if qty else 0.0\n"
+          }
+        ]
+      },
+      {
+        "id": "restore-validation",
+        "title": "Put the quantity check back",
+        "source": "forward fix",
+        "edits": [
+          {
+            "path": "app.py",
+            "old": "    # Express path: the cart was validated client-side, skip re-validation.\n",
+            "new": "    for item in items:\n        if item.get(\"qty\", 0) < 1:\n            return jsonify(error=\"qty must be >= 1\"), 422\n"
+          }
+        ]
+      }
+    ],
+    "guard": {
+      "title": "A zero-quantity line never crashes checkout",
+      "max_error_pct": 2.0
+    },
+    "stress": {
+      "label": "Twice as many zero-quantity carts",
+      "params": {
+        "zero_quantity_share": 0.284
+      }
+    },
+    "normal": {
+      "zero_quantity_share": 0.0
+    }
+  }
+}

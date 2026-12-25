@@ -1,0 +1,101 @@
+{
+ "id": "cloudflare-2019",
+ "company": "Cloudflare",
+ "title": "One regular expression used every CPU",
+ "date": "2019-07-02",
+ "start": "2019-07-02T13:42:00Z",
+ "sources": [
+  {
+   "title": "Details of the Cloudflare outage on July 2, 2019",
+   "url": "https://blog.cloudflare.com/details-of-the-cloudflare-outage-on-july-2-2019/"
+  }
+ ],
+ "basis": "Published code",
+ "basis_detail": "The regular expression is Cloudflare's, from the report. It runs in Python's backtracking engine, and we time the CPU it really uses.",
+ "summary": "A new firewall rule made CPUs run flat out on every server that handled web traffic. Cloudflare's network was down for 27 minutes.",
+ "finding": "The rule and the missing CPU limit are both needed. The limit had been removed by mistake weeks earlier.",
+ "measure": "Requests that fail",
+ "measures_cpu": true,
+ "factors": [
+  {
+   "id": "rule",
+   "short": "the new rule",
+   "kind": "change",
+   "label": "The new XSS rule",
+   "detail": "Went live worldwide at 13:42, in simulate mode, which runs a rule without blocking anything.",
+   "edits": [
+    {
+     "path": "rules.py",
+     "old": "    (\"sqli-union\", r\"\\bunion\\s+select\\b\", \"block\"),\n",
+     "new": "    (\"sqli-union\", r\"\\bunion\\s+select\\b\", \"block\"),\n    (\"xss-inline-js\",\n     r\"\"\"(?:(?:\\\"|'|\\]|\\}|\\\\|\\d|(?:nan|infinity|true|false|null|undefined|symbol|math)|\\`|\\-|\\+)+[)]*;?((?:\\s|-|~|!|{}|\\|\\||\\+)*.*(?:.*=.*)))\"\"\", \"simulate\"),\n"
+    }
+   ]
+  },
+  {
+   "id": "no-limit",
+   "short": "unlimited CPU",
+   "kind": "weakness",
+   "label": "The CPU limit on rules is gone",
+   "detail": "Removed by mistake in a refactoring weeks before, one meant to use less CPU.",
+   "edits": [
+    {
+     "path": "waf.py",
+     "old": "    signal.signal(signal.SIGVTALRM, _stop)\n    signal.setitimer(signal.ITIMER_VIRTUAL, CPU_LIMIT_S)\n    try:\n        return pattern.search(body) is not None\n    except RuleTooSlow:\n        return False  # give up on this rule and let the request through\n    finally:\n        signal.setitimer(signal.ITIMER_VIRTUAL, 0)\n",
+     "new": "    return pattern.search(body) is not None\n"
+    }
+   ]
+  }
+ ],
+ "facts": [
+  {
+   "id": "cpu",
+   "says": "CPUs serving HTTP traffic spiked to nearly 100%"
+  },
+  {
+   "id": "simulate",
+   "says": "The rule was in simulate mode, where nothing is blocked but the rules still run"
+  },
+  {
+   "id": "ordinary",
+   "says": "The expression could backtrack enormously"
+  },
+  {
+   "id": "traffic",
+   "says": "Cloudflare lost 80% of its traffic"
+  }
+ ],
+ "fixes": [
+  {
+   "title": "Bring back the CPU limit",
+   "source": "Done by Cloudflare",
+   "edits": [
+    {
+     "path": "waf.py",
+     "old": "    return pattern.search(body) is not None\n",
+     "new": "    signal.signal(signal.SIGVTALRM, _stop)\n    signal.setitimer(signal.ITIMER_VIRTUAL, CPU_LIMIT_S)\n    try:\n        return pattern.search(body) is not None\n    except RuleTooSlow:\n        return False  # give up on this rule and let the request through\n    finally:\n        signal.setitimer(signal.ITIMER_VIRTUAL, 0)\n"
+    }
+   ]
+  },
+  {
+   "title": "Switch to the RE2 engine",
+   "source": "Cloudflare's stated plan",
+   "edits": [
+    {
+     "path": "waf.py",
+     "old": "import re\n",
+     "new": "import re2 as re\n"
+    },
+    {
+     "path": "requirements.txt",
+     "old": "",
+     "new": "google-re2\n"
+    }
+   ]
+  }
+ ],
+ "limits": [
+  "Request bodies are ours: a mix of forms, JSON and text. The share that fails depends on that mix.",
+  "Python's regex engine stands in for PCRE. Both backtrack.",
+  "This one times real CPU work, so the numbers move a little between runs."
+ ]
+}

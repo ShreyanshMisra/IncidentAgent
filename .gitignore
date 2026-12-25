@@ -1,6 +1,8 @@
 .env
 *.local
-.claude
+.claude/*
+!.claude/settings.json
+!.claude/skills/
 
 # Python
 __pycache__/
@@ -25,3 +27,15 @@ backend/static/
 .DS_Store
 .idea/
 .vscode/
+
+# Secrets, logs and local agent files
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+*.log
+.vercel/
+CLAUDE.local.md
+.codex/
+.playwright-mcp/
